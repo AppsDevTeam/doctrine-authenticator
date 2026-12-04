@@ -513,7 +513,7 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 	/**
 	 * @throws TooManyLoginAttemptsException
 	 */
-	private function checkLoginAttempts(string $username): void
+	protected function checkLoginAttempts(string $username): void
 	{
 		if ($this->getLoginThrottleStatus($username)->isBlocked()) {
 			throw new TooManyLoginAttemptsException();
@@ -749,7 +749,7 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 		return $count > 0;
 	}
 
-	private function recordFailedLoginAttempt(string $username, AuthenticationException $exception, ?string $context = null): void
+	protected function recordFailedLoginAttempt(string $username, AuthenticationException $exception, ?string $context = null): void
 	{
 		$ipAddress = $this->httpRequest->getRemoteAddress();
 
