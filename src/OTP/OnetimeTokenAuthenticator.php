@@ -5,8 +5,10 @@ namespace ADT\DoctrineAuthenticator\OTP;
 
 use ADT\DoctrineAuthenticator\DoctrineAuthenticator;
 use ADT\DoctrineAuthenticator\DoctrineAuthenticatorIdentity;
+use ADT\DoctrineAuthenticator\TooManyLoginAttemptsException;
 use Brick\PhoneNumber\PhoneNumber;
 use Brick\PhoneNumber\PhoneNumberParseException;
+use DateTimeImmutable;
 use Doctrine\ORM\EntityManagerInterface;
 use Nette\Http\Request;
 use Nette\Security\AuthenticationException;
@@ -71,6 +73,35 @@ class OnetimeTokenAuthenticator extends DoctrineAuthenticator
 		$this->validateIdentity($identity, $context, $metadata);
 
 		return $identity;
+	}
+
+	/**
+	 * Checks a one-time token outside of sign-in - typically a code proving a contact (verify e-mail,
+	 * phone number) before registration or its change - against the same throttling as sign-in, under
+	 * the identifier as the login name. A short code would otherwise have a guessing budget of its own
+	 * next to the sign-in one. A wrong token counts as a failed sign-in attempt of $identifier.
+	 *
+	 * Only a token bound to the identifier proves it - findToken() matches tokens without an identifier
+	 * too (invitation, password recovery), and those say nothing about the contact.
+	 *
+	 * @throws TooManyLoginAttemptsException
+	 */
+	public function verifyToken(OnetimeTokenType $type, string $token, string $identifier, bool $markAsUsed = true): ?OnetimeToken
+	{
+		$this->checkLoginAttempts($identifier);
+
+		$onetimeToken = $this->onetimeTokenService->findToken($type, $token, $identifier, markAsUsed: false);
+		if (!$onetimeToken || $onetimeToken->getIdentifier() === null) {
+			$this->recordFailedLoginAttempt($identifier, new AuthenticationException('Wrong one-time token for identifier ' . $identifier));
+			return null;
+		}
+
+		if ($markAsUsed) {
+			$onetimeToken->setUsedAt(new DateTimeImmutable());
+			$this->em->flush();
+		}
+
+		return $onetimeToken;
 	}
 
 	/**

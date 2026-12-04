@@ -418,6 +418,27 @@ bound to that identifier (`OnetimeTokenAuthenticator::isTokenFor()`), otherwise 
 wrong password. Links with `?token=` are not affected. Projects should upgrade and
 check their `session` table for sessions created with a token of another identity.
 
+### A token bound to an identifier is valid only for the same identifier
+
+`OnetimeTokenService::findToken()` looked a token up by `identifier = :identifier`, which MySQL
+compares by the column collation - ignoring diacritics and case. A code sent to
+`user@gmáil.com` (a look-alike domain registered by an attacker) then proved, or signed in
+as, `user@gmail.com`. A token bound to an identifier is now returned only for the same
+identifier (`OnetimeTokenService::isSameIdentifier()`, only ASCII case is ignored). Projects
+that send a code should also send it to the contact stored with the identity, not to the
+one the caller typed.
+
+New, both optional:
+
+- `saveToken(..., maxPerIdentifier: 5)` limits codes sent to one identifier within the check
+  timeframe (15 minutes), used ones included. The limit per IP (`checkLimit`) blocks everyone
+  when the application sees one address for all clients (a proxy that does not pass the
+  client address); such a project can turn it off and limit per identifier instead.
+- `OnetimeTokenAuthenticator::verifyToken()` checks a code outside of sign-in (verifying an
+  e-mail or phone number) against the [login attempt throttling](#login-attempt-throttling)
+  under the identifier, so a short code has no guessing budget next to the sign-in one.
+  Only a token bound to the identifier proves it; a wrong one counts as a failed sign-in.
+
 ### `session.ip` holds IPv6 addresses
 
 `StorageEntity::$ip` used to be `VARCHAR(15)`, which only fits IPv4. A request
