@@ -204,6 +204,17 @@ class Authenticator extends DoctrineAuthenticator
 }
 ```
 
+For static analysis, name the identity class (and with `OnetimeTokenAuthenticator` also the identity query)
+so that hooks like `initIdentity()`, `initQueryObject()` and `validateIdentity()` receive the project's types:
+
+```php
+/** @extends DoctrineAuthenticator<Identity> */
+class Authenticator extends DoctrineAuthenticator
+
+/** @extends OnetimeTokenAuthenticator<Identity, IdentityQuery> */
+class Authenticator extends OnetimeTokenAuthenticator
+```
+
 ### 5) Generate migrations
 
 for example like this:

@@ -17,6 +17,11 @@ use Nette\Security\Passwords;
 use Nette\Security\UserStorage;
 use Nette\Utils\Validators;
 
+/**
+ * @template TIdentity of Identity
+ * @template TQuery of IdentityQuery
+ * @extends DoctrineAuthenticator<TIdentity>
+ */
 class OnetimeTokenAuthenticator extends DoctrineAuthenticator
 {
 	public function __construct(
@@ -122,6 +127,7 @@ class OnetimeTokenAuthenticator extends DoctrineAuthenticator
 			&& (string) $onetimeToken->getObjectId() === (string) $identity->getId();
 	}
 
+	/** @param TQuery $query */
 	protected function initQueryObject(IdentityQuery $query, UserTypeEnum $userType, ?string $context = null, array $metadata = []): void
 	{
 	}
@@ -150,6 +156,7 @@ class OnetimeTokenAuthenticator extends DoctrineAuthenticator
 		return $identity;
 	}
 
+	/** @param TIdentity $identity */
 	protected function validateIdentity(Identity $identity, ?string $context = null, array $metadata = []): void
 	{
 	}

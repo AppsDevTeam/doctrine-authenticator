@@ -28,6 +28,11 @@ use Nette\Utils\Random;
 use DateTimeImmutable;
 use DateTimeZone;
 
+/**
+ * Hooks receive the project's identity class - the project's authenticator names it with `@extends`, see README.
+ *
+ * @template TIdentity of IIdentity
+ */
 abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 {
 	/** typy udalosti pro $onAuthEvent */
@@ -493,6 +498,7 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 			->getOneOrNullResult();
 	}
 
+	/** @return TIdentity */
 	final public function authenticate(string $username, ?string $password = null, ?string $context = null, array $metadata = []): IIdentity
 	{
 		$this->authLogIdentity = $username;
@@ -937,6 +943,7 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 		return new EntityManager(DriverManager::getConnection($this->em->getConnection()->getParams()), $this->em->getConfiguration());
 	}
 
+	/** @param TIdentity $identity */
 	protected function initIdentity(IIdentity $identity, array $metadata): void
 	{
 	}
