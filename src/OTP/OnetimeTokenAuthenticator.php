@@ -35,15 +35,20 @@ class OnetimeTokenAuthenticator extends DoctrineAuthenticator
 		parent::__construct($expiration, $cookieStorage, $em, $httpRequest);
 	}
 
-	protected function verifyPassword(string $password, string $hash): bool
+	protected function verifyPassword(#[\SensitiveParameter] string $password, string $hash): bool
 	{
 		return new Passwords()->verify($password, $hash);
+	}
+
+	protected function hashOnetimeToken(#[\SensitiveParameter] string $token): string
+	{
+		return $this->onetimeTokenService->hashToken($token);
 	}
 
 	/**
 	 * @throws AuthenticationException
 	 */
-	protected function verifyCredentials(string $user, ?string $password = null, ?string $context = null, array $metadata = []): DoctrineAuthenticatorIdentity
+	protected function verifyCredentials(#[\SensitiveParameter] string $user, #[\SensitiveParameter] ?string $password = null, ?string $context = null, array $metadata = []): DoctrineAuthenticatorIdentity
 	{
 		$onetimeToken = null;
 		if (!$password) {
@@ -95,7 +100,7 @@ class OnetimeTokenAuthenticator extends DoctrineAuthenticator
 	 *
 	 * @throws TooManyLoginAttemptsException
 	 */
-	public function verifyToken(OnetimeTokenType $type, string $token, string $identifier, bool $markAsUsed = true): ?OnetimeToken
+	public function verifyToken(OnetimeTokenType $type, #[\SensitiveParameter] string $token, string $identifier, bool $markAsUsed = true): ?OnetimeToken
 	{
 		$this->checkLoginAttempts($identifier);
 
