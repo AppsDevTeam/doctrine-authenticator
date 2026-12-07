@@ -13,7 +13,10 @@ use Doctrine\ORM\Exception\ORMException;
 use Doctrine\ORM\NonUniqueResultException;
 use Doctrine\ORM\OptimisticLockException;
 use Doctrine\ORM\QueryBuilder;
+use Doctrine\ORM\Mapping\MappingException as OrmMappingException;
+use Doctrine\Persistence\Mapping\MappingException;
 use Exception;
+use InvalidArgumentException;
 use Nette\Http\Request;
 use Nette\Security\AuthenticationException;
 use Nette\Security\Authenticator;
@@ -50,6 +53,8 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 	public const IDENTITY_MAX_LENGTH = 255;
 	public const USER_AGENT_MAX_LENGTH = 500;
 	public const REASON_MAX_LENGTH = 255;
+
+	private const int ERASE_BATCH_SIZE = 1000;
 
 	private string $expiration;
 	private UserStorage $cookieStorage;
@@ -512,6 +517,134 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 	public function getCurrentSessionId(): ?int
 	{
 		return isset($this->storageEntity) ? $this->storageEntity->getId() : null;
+	}
+
+	/**
+	 * Deletes what the library keeps about an identity, for erasing an account (GDPR): its sessions,
+	 * its auth log, sign-in attempts under its contacts and, with OnetimeTokenAuthenticator, its
+	 * one-time tokens. Sessions end right away.
+	 *
+	 * $contacts are the login names the identity signs in or receives codes with (e-mail, phone number,
+	 * username) - login_attempt, failed sign-ins in the auth log and tokens sent to a contact know the
+	 * account only by them. Matched exactly, only ASCII case is ignored, so the records of a look-alike
+	 * contact of somebody else stay. A contact is not bound to a context: records under it without an owner
+	 * (login_attempt, failed sign-ins, tokens sent to it) are deleted for every identity that shares it,
+	 * records owned by another identity or object (its sign-ins, its tokens) stay.
+	 *
+	 * Runs in a transaction on the project's connection, so inside the project's own transaction
+	 * (deleting or anonymizing the identity) it commits or rolls back together with it. Sign the identity
+	 * out before calling it - a sign-out afterwards writes a new auth log row, and within the transaction
+	 * it would wait for rows locked here, as the authenticator writes over a connection of its own.
+	 *
+	 * @param list<?string> $contacts empty ones are skipped, so optional contacts can be passed as they are
+	 * @throws InvalidArgumentException the identity has no id (called after remove() and flush)
+	 */
+	public function eraseIdentityData(DoctrineAuthenticatorIdentity $identity, array $contacts = []): void
+	{
+		$objectId = $identity->getAuthObjectId();
+		if ($objectId === '') {
+			throw new InvalidArgumentException('The identity has no id - call eraseIdentityData() before removing it and flushing, its records are found by the id.');
+		}
+		$contacts = array_values(array_filter($contacts, fn(?string $contact) => $contact !== null && $contact !== ''));
+		$identityClass = $this->resolveEntityClass($identity::class);
+
+		$this->em->getConnection()->transactional(function () use ($identity, $contacts, $identityClass, $objectId): void {
+			$loginNames = [...$contacts, ...$this->eraseOnetimeTokens($identity, $contacts)];
+
+			$this->deleteByIds(StorageEntity::class, $this->findIdsOfIdentity(StorageEntity::class, $identityClass, $objectId));
+			$this->deleteByIds(AuthLog::class, array_unique([
+				...$this->findIdsOfIdentity(AuthLog::class, $identityClass, $objectId),
+				...$this->findIdsByLoginName(AuthLog::class, 'identity', $loginNames, unownedOnly: true),
+			]));
+			$this->deleteByIds(LoginAttempt::class, $this->findIdsByLoginName(LoginAttempt::class, 'username', $loginNames));
+		});
+	}
+
+	/**
+	 * Deletes the identity's one-time tokens within eraseIdentityData() and returns the login names
+	 * they were recorded under in login_attempt and the auth log ('token:<hash>').
+	 *
+	 * @param list<string> $contacts
+	 * @return list<string>
+	 */
+	protected function eraseOnetimeTokens(DoctrineAuthenticatorIdentity $identity, array $contacts): array
+	{
+		return [];
+	}
+
+	/** The class of a stored row may be a Doctrine proxy class, it is resolved to the entity. */
+	protected function isObjectOf(?string $objectClass, string $entityClass): bool
+	{
+		return $objectClass !== null && is_a($this->resolveEntityClass($objectClass), $entityClass, true);
+	}
+
+	protected function resolveEntityClass(string $class): string
+	{
+		try {
+			return $this->em->getClassMetadata($class)->getName();
+		} catch (MappingException | OrmMappingException) {
+			return $class;
+		}
+	}
+
+	/**
+	 * Login names are matched by the column collation in SQL (on MySQL ignoring case and diacritics)
+	 * and then exactly here.
+	 *
+	 * @param list<string> $loginNames
+	 * @param bool $unownedOnly skips rows of an owner - those of the identity are found by its id, others stay
+	 * @return list<int|string>
+	 */
+	private function findIdsByLoginName(string $entityClass, string $field, array $loginNames, bool $unownedOnly = false): array
+	{
+		if (!$loginNames) {
+			return [];
+		}
+
+		$wanted = array_flip(array_map('strtolower', $loginNames));
+		$qb = $this->em->createQueryBuilder()
+			->select('e.id', 'e.' . $field . ' AS loginName')
+			->from($entityClass, 'e')
+			->where('e.' . $field . ' IN (:loginNames)')
+			->setParameter('loginNames', array_values(array_unique([...$loginNames, ...array_keys($wanted)])));
+		if ($unownedOnly) {
+			$qb->andWhere('e.objectId IS NULL');
+		}
+		$rows = $qb->getQuery()->getArrayResult();
+
+		return array_column(array_filter($rows, fn(array $row) => isset($wanted[strtolower((string) $row['loginName'])])), 'id');
+	}
+
+	/**
+	 * Rows are selected first and deleted by id: a DELETE filtering the unindexed auth_log would lock
+	 * (InnoDB) everything it scans until the commit, and with it the sign-ins writing there.
+	 *
+	 * @param list<int|string> $ids
+	 */
+	protected function deleteByIds(string $entityClass, array $ids): void
+	{
+		foreach (array_chunk($ids, self::ERASE_BATCH_SIZE) as $chunk) {
+			$this->em->createQueryBuilder()
+				->delete($entityClass, 'e')
+				->where('e.id IN (:ids)')
+				->setParameter('ids', $chunk)
+				->getQuery()
+				->execute();
+		}
+	}
+
+	/** @return list<int|string> */
+	private function findIdsOfIdentity(string $entityClass, string $identityClass, string $objectId): array
+	{
+		$rows = $this->em->createQueryBuilder()
+			->select('e.id', 'e.objectClass')
+			->from($entityClass, 'e')
+			->where('e.objectId = :objectId')
+			->setParameter('objectId', $objectId)
+			->getQuery()
+			->getArrayResult();
+
+		return array_column(array_filter($rows, fn(array $row) => $this->isObjectOf($row['objectClass'], $identityClass)), 'id');
 	}
 
 	protected function findSession(#[\SensitiveParameter] string $token): ?StorageEntity

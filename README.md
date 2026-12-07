@@ -391,6 +391,44 @@ unreachable from the application is not true of this table.
 
 The table grows until someone prunes it; retention is up to the project.
 
+## Erasing an identity's data
+
+Deleting or anonymizing an account (GDPR erasure) has to cover what the library keeps as well -
+sessions (IP, User-Agent), the auth log, `login_attempt` (the login name as typed, IP) and one-time
+tokens (the contact they were sent to):
+
+```php
+$this->securityUser->logout(true); // when the user deletes their own account
+
+$this->em->wrapInTransaction(function () use ($identity) {
+	$this->authenticator->eraseIdentityData($identity, [$identity->getEmail(), $identity->getPhoneNumber()]);
+	$this->em->remove($identity); // or anonymize it
+});
+```
+
+- Deletes the identity's sessions (they end right away) and auth log rows, the auth log rows and
+  `login_attempt` rows under its contacts, and with `OnetimeTokenAuthenticator` its one-time tokens
+  and tokens sent to its contacts, including sign-in attempts recorded under their hash.
+- Rows are deleted, not anonymized: the library's tables are operational data, nothing in them
+  is worth keeping without the person. A project that has to keep security events for longer
+  keeps them in its own audit trail via `$onAuthEvent`.
+- Contacts are every login name and address the identity used (e-mail, phone number, username).
+  They are matched exactly, only ASCII case is ignored - records of a look-alike contact of
+  somebody else stay. Other case variants are found through a case-insensitive column collation
+  (MySQL default).
+- A contact is not bound to a context (or to an identity): `login_attempt` rows, failed sign-ins
+  in the auth log and tokens without an owner under the contact are deleted for every identity
+  that shares it, e.g. the same e-mail in another context loses its pending codes sent there and
+  its failed sign-in attempts. Rows that have an owner - auth log rows and tokens of another
+  identity or object - stay. A project that does not want that passes only the contacts no other
+  identity uses.
+- It runs in a transaction on the project's connection, so within the project's transaction
+  it commits or rolls back together with deleting the identity. Call it **before** `remove()`
+  and flush - its records are found by its id, an identity without one throws
+  `InvalidArgumentException` - and **after** signing the identity out - a sign-out
+  afterwards writes a new auth log row, and inside the transaction it waits for the rows locked
+  by the erasure (the authenticator writes over its own connection).
+
 ## Clearing expired sessions
 
 Register the extension, which registers the console command:
@@ -508,6 +546,12 @@ for column 'ip'` in strict SQL mode). It is now `VARCHAR(45)`, the same as
 ```sql
 ALTER TABLE session MODIFY ip VARCHAR(45) DEFAULT NULL;
 ```
+
+### Erasing an identity's data
+
+New: `DoctrineAuthenticator::eraseIdentityData($identity, $contacts)` deletes what the library
+keeps about an account. A project that deletes or anonymizes accounts should call it there,
+see [Erasing an identity's data](#erasing-an-identitys-data). No migration needed.
 
 ## Tests
 
