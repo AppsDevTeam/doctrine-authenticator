@@ -30,6 +30,9 @@ class TestOtpUser implements Identity, Entity
 
 	private ?string $context = null;
 
+	#[ORM\Column]
+	private bool $isActive = true;
+
 	public function __construct(string $email, ?string $password = null)
 	{
 		$this->email = $email;
@@ -85,6 +88,17 @@ class TestOtpUser implements Identity, Entity
 	{
 		$this->context = $context;
 
+		return $this;
+	}
+
+	public function getIsActive(): bool
+	{
+		return $this->isActive;
+	}
+
+	public function setIsActive(bool $isActive): static
+	{
+		$this->isActive = $isActive;
 		return $this;
 	}
 }
