@@ -29,7 +29,7 @@ use Doctrine\ORM\Mapping\Table;
 #[Entity]
 #[Table(name: "auth_log")]
 // retence maže podle času vzniku (např. fancyadmin:purge-logs), bez indexu by projela celou tabulku
-#[Index(name: "IDX_AUTH_LOG_CREATED_AT", fields: ["createdAt"])]
+#[Index(fields: ["createdAt"])]
 class AuthLog
 {
 	#[Id]
