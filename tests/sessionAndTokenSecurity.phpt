@@ -137,6 +137,43 @@ test('absolutni limit ukonci session i pri aktivite', function () use ($em, $dbF
 });
 
 
+/** Typy a důvody událostí session v auth logu, od nejstarší */
+function sessionEvents(Doctrine\ORM\EntityManagerInterface $em, string $token): array
+{
+	$sessionId = $em->getConnection()->fetchOne('SELECT id FROM session WHERE token = ?', [hash('sha256', $token)]);
+	$column = $em->getClassMetadata(ADT\DoctrineAuthenticator\AuthLog::class)->getColumnName('storageEntityId');
+
+	return $em->getConnection()->fetchAllNumeric("SELECT type, reason FROM auth_log WHERE $column = ? ORDER BY id", [$sessionId]);
+}
+
+
+test('vyprsenou session ohlasi jen prvni request s jeji cookie a validUntil zustane', function () use ($em, $dbFile, $entityDirs) {
+	$token = new TestAuthenticator($em)->sleepIdentity($em->find(TestUser::class, 'u1'))->getId();
+	$validUntil = $em->getClassMetadata(StorageEntity::class)->getColumnName('validUntil');
+	$expiredAt = new DateTimeImmutable('-1 hour')->format('Y-m-d H:i:s');
+	$em->getConnection()->executeStatement("UPDATE session SET $validUntil = ? WHERE token = ?", [$expiredAt, hash('sha256', $token)]);
+
+	Assert::null(wakeup($dbFile, $entityDirs, $token));
+	Assert::null(wakeup($dbFile, $entityDirs, $token));
+
+	Assert::same([['logout', 'expiration']], sessionEvents($em, $token));
+	Assert::same($expiredAt, $em->getConnection()->fetchOne("SELECT $validUntil FROM session WHERE token = ?", [hash('sha256', $token)]));
+});
+
+
+test('cookie uz ukoncene session neohlasi navic vyprseni', function () use ($em, $dbFile, $entityDirs) {
+	$authenticator = new TestAuthenticator($em);
+	$authenticator->setAuthLog(true);
+	$token = $authenticator->sleepIdentity($em->find(TestUser::class, 'u1'))->getId();
+	$authenticator->clearSession($authenticator->getCurrentSessionId());
+	sleep(1);
+
+	Assert::null(wakeup($dbFile, $entityDirs, $token));
+
+	Assert::same([['login', null], ['logout', null]], sessionEvents($em, $token));
+});
+
+
 test('uspesne prihlaseni tokenem nezalozi radek znameho uctu v login_attempt', function () use ($em, $tokens, $user) {
 	$authenticator = new TestOnetimeTokenAuthenticator($em);
 	$authenticator->setLoginAttemptProtection(5);

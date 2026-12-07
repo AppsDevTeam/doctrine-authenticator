@@ -342,6 +342,7 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 			if (!headers_sent()) {
 				$this->cookieStorage->clearAuthentication(true);
 			}
+			$this->reportExpiration($storageEntity);
 			return null;
 		}
 
@@ -362,7 +363,7 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 				$this->cookieStorage->clearAuthentication(true);
 			}
 
-			$storageEntity->setValidUntil(new DateTimeImmutable());
+			$storageEntity->end();
 			$storageEntity->setFraudData($this->httpRequest->getRemoteAddress(), $this->httpRequest->getHeader('User-Agent'));
 			$connection = $this->internalEm->getConnection();
 			$connection->beginTransaction();
@@ -446,11 +447,11 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 			}
 			/** @var StorageEntity $_session */
 			foreach ($qb->getQuery()->getResult() as $_session) {
-				$_session->setValidUntil(new DateTimeImmutable());
+				$_session->end();
 				$invalidated[] = $_session;
 			}
 		} else {
-			$this->storageEntity->setValidUntil(new DateTimeImmutable());
+			$this->storageEntity->end();
 			$invalidated[] = $this->storageEntity;
 		}
 		$connection = $this->internalEm->getConnection();
@@ -493,7 +494,7 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 	{
 		$session = $this->internalEm->getRepository(StorageEntity::class)->find($sessionId);
 		if ($session) {
-			$session->setValidUntil(new DateTimeImmutable());
+			$session->end();
 			$connection = $this->internalEm->getConnection();
 			$connection->beginTransaction();
 			$this->internalEm->flush();
@@ -562,7 +563,7 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 			$this->cookieStorage->clearAuthentication(true);
 		}
 
-		$storageEntity->setValidUntil(new DateTimeImmutable());
+		$storageEntity->end();
 		$connection = $this->internalEm->getConnection();
 		$connection->beginTransaction();
 		$this->internalEm->flush();
@@ -574,6 +575,38 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 			context: $storageEntity->getContext(),
 			reason: $reason,
 		);
+		$connection->commit();
+	}
+
+	/**
+	 * Session, které vypršela klouzavá expirace, ohlásí jako TYPE_LOGOUT s důvodem 'expiration' - až když
+	 * s její cookie někdo přijde. Session, se kterou už nikdo nepřijde, se neohlásí nikdy (smaže ji
+	 * doctrine-authenticator:clear-expired-sessions); validUntil zůstává, kdy opravdu vypršela.
+	 */
+	private function reportExpiration(StorageEntity $storageEntity): void
+	{
+		$connection = $this->internalEm->getConnection();
+		$connection->beginTransaction();
+		// Podmíněný UPDATE, ne flush: starou cookie pošle často víc requestů naráz (záložky a AJAX po návratu
+		// k počítači) nebo opakovaně (klient, který smazání cookie nezpracuje) - ohlásit se má jen jednou
+		$reported = $this->internalEm->createQueryBuilder()
+			->update(StorageEntity::class, 'e')
+			->set('e.endedAt', 'e.validUntil')
+			->where('e.id = :id')
+			->andWhere('e.endedAt IS NULL')
+			->setParameter('id', $storageEntity->getId())
+			->getQuery()
+			->execute();
+		if ($reported) {
+			$this->dispatchAuthEvent(
+				self::TYPE_LOGOUT,
+				objectClass: $storageEntity->getObjectClass(),
+				objectId: $storageEntity->getObjectId(),
+				storageEntityId: $storageEntity->getId(),
+				context: $storageEntity->getContext(),
+				reason: 'expiration',
+			);
+		}
 		$connection->commit();
 	}
 
