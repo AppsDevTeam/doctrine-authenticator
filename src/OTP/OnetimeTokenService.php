@@ -6,15 +6,46 @@ namespace ADT\DoctrineAuthenticator\OTP;
 use ADT\DoctrineComponents\Entities\Entity;
 use DateTimeImmutable;
 use Doctrine\ORM\EntityManagerInterface;
+use InvalidArgumentException;
 use Nette\Utils\Random;
 
 final class OnetimeTokenService
 {
 	private const int MAX_TOKENS_PER_IP = 5;
 	private const string CHECK_TIMEFRAME = '-15 minutes';
+	private const int MIN_HASH_KEY_LENGTH = 32;
+
+	private ?string $hashKey = null;
 
 	public function __construct(protected EntityManagerInterface $em)
 	{
+	}
+
+	/**
+	 * Stores tokens as HMAC-SHA256 with this key instead of a plain SHA-256. A short code (a few
+	 * characters) has so few combinations that its plain hash taken from a database dump or backup
+	 * is reversed by trying them all; without the key, which is not in the database, it is not.
+	 *
+	 * Tokens saved before the key was set keep working until they expire - findToken() looks a token
+	 * up by both hashes. Changing the key invalidates every token saved with the previous one.
+	 */
+	public function setHashKey(?string $hashKey): void
+	{
+		if ($hashKey !== null && strlen($hashKey) < self::MIN_HASH_KEY_LENGTH) {
+			throw new InvalidArgumentException('The one-time token hash key must be at least ' . self::MIN_HASH_KEY_LENGTH . ' characters long.');
+		}
+		$this->hashKey = $hashKey;
+	}
+
+	/**
+	 * The value stored in onetime_token.token - also what the authenticator writes to login_attempt
+	 * and the auth log instead of the token, so the records stay correlatable.
+	 */
+	public function hashToken(string $token): string
+	{
+		return $this->hashKey !== null
+			? hash_hmac('sha256', $token, $this->hashKey)
+			: hash('sha256', $token);
 	}
 
 	/**
@@ -47,7 +78,7 @@ final class OnetimeTokenService
 			->setObjectClass($entity ? $entity::class : null)
 			->setObjectId($entity?->getId())
 			->setIdentifier($identifier)
-			->setToken(hash('sha256', $token))
+			->setToken($this->hashToken($token))
 			->setIpAddress($_SERVER['REMOTE_ADDR'] ?? null);
 		$this->em->persist($onetimeToken);
 		$this->em->flush();
@@ -57,18 +88,21 @@ final class OnetimeTokenService
 
 	public function findToken(OnetimeTokenType $type, string $token, ?string $identifier = null, bool $markAsUsed = true): ?OnetimeToken
 	{
-		$hashedToken = hash('sha256', $token);
+		$hashedTokens = [$this->hashToken($token)];
+		if ($this->hashKey !== null) {
+			$hashedTokens[] = hash('sha256', $token);
+		}
 		$now = new DateTimeImmutable();
 
 		$qb = $this->em->createQueryBuilder();
 		$qb->select('ot')
 			->from(OnetimeToken::class, 'ot')
 			->where('ot.type = :type')
-			->andWhere('ot.token = :token')
+			->andWhere('ot.token IN (:tokens)')
 			->andWhere('ot.validUntil > :now')
 			->andWhere('ot.usedAt IS NULL')
 			->setParameter('type', $type->value)
-			->setParameter('token', $hashedToken)
+			->setParameter('tokens', $hashedTokens)
 			->setParameter('now', $now);
 
 		if ($identifier !== null) {

@@ -535,7 +535,7 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 	{
 		// Bez hesla je $username jednorázový token - do login_attempt a auth logu jen jeho hash,
 		// surový token by z databáze šel použít k přihlášení (v onetime_token je jen hash)
-		$attemptName = $password === null ? 'token:' . hash('sha256', $username) : $username;
+		$attemptName = $password === null ? 'token:' . $this->hashOnetimeToken($username) : $username;
 
 		$this->authLogIdentity = $attemptName;
 		try {
@@ -552,6 +552,15 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 
 		$user->setAuthMetadata($metadata);
 		return $user;
+	}
+
+	/**
+	 * How a one-time token is written to login_attempt and the auth log - OnetimeTokenAuthenticator
+	 * uses the hash of onetime_token.token, keyed when the project sets a key.
+	 */
+	protected function hashOnetimeToken(string $token): string
+	{
+		return hash('sha256', $token);
 	}
 
 	/**

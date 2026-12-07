@@ -18,14 +18,14 @@ use Nette\Security\IIdentity;
 /** OnetimeTokenAuthenticator, ktery identitu hleda primo v repozitari misto query objektu projektu. */
 final class TestOnetimeTokenAuthenticator extends OnetimeTokenAuthenticator
 {
-	public function __construct(EntityManagerInterface $em)
+	public function __construct(EntityManagerInterface $em, ?OnetimeTokenService $onetimeTokenService = null)
 	{
 		parent::__construct(
 			'14 days',
 			new TestUserStorage(),
 			$em,
 			new Request(new UrlScript('https://example.com/'), remoteAddress: '127.0.0.1'),
-			new OnetimeTokenService($em),
+			$onetimeTokenService ?? new OnetimeTokenService($em),
 			new class implements IdentityQueryFactory {
 				public function create(): IdentityQuery
 				{

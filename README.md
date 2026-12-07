@@ -418,6 +418,33 @@ the expiration is only recorded when the expired cookie comes back.
 
 ## Upgrading
 
+### One-time tokens can be hashed with a secret key
+
+`onetime_token.token` holds a plain SHA-256 of the token. For a long token (32 characters, the
+default) that is enough, but a short code - a few characters sent by SMS or e-mail - has so few
+combinations that its hash from a leaked database or backup is reversed by trying them all.
+Optional: set a key and tokens are stored as HMAC-SHA256 with it.
+
+```neon
+services:
+	-
+		factory: ADT\DoctrineAuthenticator\OTP\OnetimeTokenService
+		setup:
+			- setHashKey(%onetimeTokenHashKey%)
+```
+
+- The key belongs with the other secrets (environment, SOPS), never in the database or the
+  repository, and must be at least 32 characters (e.g. `openssl rand -hex 32`).
+- Without a key nothing changes. With it, tokens saved before keep working until they expire -
+  `findToken()` looks a token up by both the keyed and the plain hash, no migration needed.
+- Changing the key later invalidates all tokens saved with the previous one (users request a
+  new code or link).
+- `OnetimeTokenAuthenticator` writes the same keyed hash to `login_attempt` and the auth log
+  for a sign-in with a token (`token:<hash>`), so those records are not a way around the key either
+  and still correlate with `onetime_token.token`.
+- Session tokens (`session.token`, `invalid_token` in the auth log) stay plain SHA-256: they are
+  32 random characters, far beyond trying them all, and a keyed hash would log everybody out.
+
 ### A one-time token typed as the password signs in only its owner
 
 `OnetimeTokenAuthenticator` accepts a `LOGIN` token in the password field (e.g. a

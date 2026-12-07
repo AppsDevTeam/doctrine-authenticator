@@ -40,6 +40,11 @@ class OnetimeTokenAuthenticator extends DoctrineAuthenticator
 		return new Passwords()->verify($password, $hash);
 	}
 
+	protected function hashOnetimeToken(string $token): string
+	{
+		return $this->onetimeTokenService->hashToken($token);
+	}
+
 	/**
 	 * @throws AuthenticationException
 	 */
