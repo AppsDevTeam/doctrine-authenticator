@@ -416,9 +416,16 @@ $this->em->wrapInTransaction(function () use ($identity) {
   They are matched exactly, only ASCII case is ignored - records of a look-alike contact of
   somebody else stay. Other case variants are found through a case-insensitive column collation
   (MySQL default).
+- A contact is not bound to a context (or to an identity): `login_attempt` rows, failed sign-ins
+  in the auth log and tokens without an owner under the contact are deleted for every identity
+  that shares it, e.g. the same e-mail in another context loses its pending codes sent there and
+  its failed sign-in attempts. Rows that have an owner - auth log rows and tokens of another
+  identity or object - stay. A project that does not want that passes only the contacts no other
+  identity uses.
 - It runs in a transaction on the project's connection, so within the project's transaction
   it commits or rolls back together with deleting the identity. Call it **before** `remove()`
-  and flush (the identity still has its id) and **after** signing the identity out - a sign-out
+  and flush - its records are found by its id, an identity without one throws
+  `InvalidArgumentException` - and **after** signing the identity out - a sign-out
   afterwards writes a new auth log row, and inside the transaction it waits for the rows locked
   by the erasure (the authenticator writes over its own connection).
 

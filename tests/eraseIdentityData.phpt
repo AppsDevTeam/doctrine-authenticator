@@ -167,3 +167,45 @@ test('zakladni autentizator bez jednorazovych tokenu smaze session a pokusy', fu
 	Assert::same([], $em->getRepository(StorageEntity::class)->findAll());
 	Assert::same([], $em->getRepository(LoginAttempt::class)->findAll());
 });
+
+
+test('identita bez id (po remove a flush) vyhodi vyjimku, nic se nesmaze', function () use ($entityDirs) {
+	[$em, $jan] = database($entityDirs);
+	activity($em, $jan, '+420777000001');
+	$jan = $em->find(TestOtpUser::class, $jan->getId());
+	$em->remove($jan);
+	$em->flush();
+	$attempts = count($em->getRepository(LoginAttempt::class)->findAll());
+
+	Assert::exception(fn() => authenticator($em)->eraseIdentityData($jan, ['jan@example.com', '+420777000001']), InvalidArgumentException::class);
+	Assert::same($attempts, count($em->getRepository(LoginAttempt::class)->findAll()));
+});
+
+
+test('zaznamy jine identity pod sdilenym kontaktem zustanou, zaznamy bez vlastnika se smazou', function () use ($entityDirs) {
+	[$em, $jan, $eva] = database($entityDirs);
+	$tokens = new OnetimeTokenService($em);
+	$validUntil = new DateTimeImmutable('+1 hour');
+	$shared = '+420777000009';
+
+	$evaToken = $tokens->saveToken(OnetimeTokenTypeEnum::VERIFICATION, $validUntil, $eva, identifier: $shared, length: 4, checkLimit: false);
+	$tokens->saveToken(OnetimeTokenTypeEnum::VERIFICATION, $validUntil, identifier: $shared, length: 4, checkLimit: false);
+
+	$meta = $em->getClassMetadata(AuthLog::class);
+	foreach ([(string) $eva->getId(), null] as $objectId) {
+		$em->getConnection()->insert($meta->getTableName(), [
+			$meta->getColumnName('type') => 'login',
+			$meta->getColumnName('identity') => $shared,
+			$meta->getColumnName('objectClass') => $objectId !== null ? TestOtpUser::class : null,
+			$meta->getColumnName('objectId') => $objectId,
+			$meta->getColumnName('createdAt') => '2026-01-01 00:00:00',
+		]);
+	}
+
+	authenticator($em)->eraseIdentityData($em->find(TestOtpUser::class, $jan->getId()), [$shared]);
+
+	$em->clear();
+	Assert::same([$eva->getId()], array_map(fn(OnetimeToken $t) => $t->getObjectId(), $em->getRepository(OnetimeToken::class)->findBy(['identifier' => $shared])));
+	Assert::notNull($tokens->findToken(OnetimeTokenTypeEnum::VERIFICATION, $evaToken, $shared, markAsUsed: false));
+	Assert::same([(string) $eva->getId()], array_map(fn(AuthLog $l) => $l->getObjectId(), $em->getRepository(AuthLog::class)->findBy(['identity' => $shared])));
+});

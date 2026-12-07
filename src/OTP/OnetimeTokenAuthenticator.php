@@ -137,14 +137,15 @@ class OnetimeTokenAuthenticator extends DoctrineAuthenticator
 	}
 
 	/**
-	 * Tokens owned by the identity and tokens sent to its contacts.
+	 * Tokens owned by the identity and tokens without an owner sent to its contacts - a token owned
+	 * by another identity or object stays even when it was sent to the same contact.
 	 */
 	protected function eraseOnetimeTokens(DoctrineAuthenticatorIdentity $identity, array $contacts): array
 	{
 		$identityClass = $this->resolveEntityClass($identity::class);
 
 		$qb = $this->em->createQueryBuilder()
-			->select('ot.id', 'ot.token', 'ot.objectClass', 'ot.identifier')
+			->select('ot.id', 'ot.token', 'ot.objectClass', 'ot.objectId', 'ot.identifier')
 			->from(OnetimeToken::class, 'ot')
 			->where('ot.objectId = :objectId')
 			->setParameter('objectId', $identity->getId());
@@ -156,8 +157,12 @@ class OnetimeTokenAuthenticator extends DoctrineAuthenticator
 		$ids = [];
 		$loginNames = [];
 		foreach ($qb->getQuery()->getArrayResult() as $row) {
-			$sentToContact = $row['identifier'] !== null && array_filter($contacts, fn(string $contact) => OnetimeTokenService::isSameIdentifier($contact, $row['identifier']));
-			if (!$sentToContact && !$this->isObjectOf($row['objectClass'], $identityClass)) {
+			if ($row['objectId'] !== null) {
+				$erase = (string) $row['objectId'] === $identity->getAuthObjectId() && $this->isObjectOf($row['objectClass'], $identityClass);
+			} else {
+				$erase = $row['identifier'] !== null && array_filter($contacts, fn(string $contact) => OnetimeTokenService::isSameIdentifier($contact, $row['identifier']));
+			}
+			if (!$erase) {
 				continue;
 			}
 			$ids[] = $row['id'];

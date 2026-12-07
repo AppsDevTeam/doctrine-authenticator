@@ -16,6 +16,7 @@ use Doctrine\ORM\QueryBuilder;
 use Doctrine\ORM\Mapping\MappingException as OrmMappingException;
 use Doctrine\Persistence\Mapping\MappingException;
 use Exception;
+use InvalidArgumentException;
 use Nette\Http\Request;
 use Nette\Security\AuthenticationException;
 use Nette\Security\Authenticator;
@@ -526,7 +527,9 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 	 * $contacts are the login names the identity signs in or receives codes with (e-mail, phone number,
 	 * username) - login_attempt, failed sign-ins in the auth log and tokens sent to a contact know the
 	 * account only by them. Matched exactly, only ASCII case is ignored, so the records of a look-alike
-	 * contact of somebody else stay.
+	 * contact of somebody else stay. A contact is not bound to a context: records under it without an owner
+	 * (login_attempt, failed sign-ins, tokens sent to it) are deleted for every identity that shares it,
+	 * records owned by another identity or object (its sign-ins, its tokens) stay.
 	 *
 	 * Runs in a transaction on the project's connection, so inside the project's own transaction
 	 * (deleting or anonymizing the identity) it commits or rolls back together with it. Sign the identity
@@ -534,12 +537,16 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 	 * it would wait for rows locked here, as the authenticator writes over a connection of its own.
 	 *
 	 * @param list<?string> $contacts empty ones are skipped, so optional contacts can be passed as they are
+	 * @throws InvalidArgumentException the identity has no id (called after remove() and flush)
 	 */
 	public function eraseIdentityData(DoctrineAuthenticatorIdentity $identity, array $contacts = []): void
 	{
+		$objectId = $identity->getAuthObjectId();
+		if ($objectId === '') {
+			throw new InvalidArgumentException('The identity has no id - call eraseIdentityData() before removing it and flushing, its records are found by the id.');
+		}
 		$contacts = array_values(array_filter($contacts, fn(?string $contact) => $contact !== null && $contact !== ''));
 		$identityClass = $this->resolveEntityClass($identity::class);
-		$objectId = $identity->getAuthObjectId();
 
 		$this->em->getConnection()->transactional(function () use ($identity, $contacts, $identityClass, $objectId): void {
 			$loginNames = [...$contacts, ...$this->eraseOnetimeTokens($identity, $contacts)];
@@ -547,7 +554,7 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 			$this->deleteByIds(StorageEntity::class, $this->findIdsOfIdentity(StorageEntity::class, $identityClass, $objectId));
 			$this->deleteByIds(AuthLog::class, array_unique([
 				...$this->findIdsOfIdentity(AuthLog::class, $identityClass, $objectId),
-				...$this->findIdsByLoginName(AuthLog::class, 'identity', $loginNames),
+				...$this->findIdsByLoginName(AuthLog::class, 'identity', $loginNames, unownedOnly: true),
 			]));
 			$this->deleteByIds(LoginAttempt::class, $this->findIdsByLoginName(LoginAttempt::class, 'username', $loginNames));
 		});
@@ -585,22 +592,25 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 	 * and then exactly here.
 	 *
 	 * @param list<string> $loginNames
+	 * @param bool $unownedOnly skips rows of an owner - those of the identity are found by its id, others stay
 	 * @return list<int|string>
 	 */
-	private function findIdsByLoginName(string $entityClass, string $field, array $loginNames): array
+	private function findIdsByLoginName(string $entityClass, string $field, array $loginNames, bool $unownedOnly = false): array
 	{
 		if (!$loginNames) {
 			return [];
 		}
 
 		$wanted = array_flip(array_map('strtolower', $loginNames));
-		$rows = $this->em->createQueryBuilder()
+		$qb = $this->em->createQueryBuilder()
 			->select('e.id', 'e.' . $field . ' AS loginName')
 			->from($entityClass, 'e')
 			->where('e.' . $field . ' IN (:loginNames)')
-			->setParameter('loginNames', array_values(array_unique([...$loginNames, ...array_keys($wanted)])))
-			->getQuery()
-			->getArrayResult();
+			->setParameter('loginNames', array_values(array_unique([...$loginNames, ...array_keys($wanted)])));
+		if ($unownedOnly) {
+			$qb->andWhere('e.objectId IS NULL');
+		}
+		$rows = $qb->getQuery()->getArrayResult();
 
 		return array_column(array_filter($rows, fn(array $row) => isset($wanted[strtolower((string) $row['loginName'])])), 'id');
 	}
