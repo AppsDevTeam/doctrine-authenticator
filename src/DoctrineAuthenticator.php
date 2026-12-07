@@ -119,6 +119,8 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 	protected ?Closure $onFraudDetection = null;
 	private ?Closure $expirationCallback = null;
 
+	private ?string $absoluteExpiration = null;
+
 	abstract protected function verifyCredentials(string $user, ?string $password = null, ?string $context = null, array $metadata = []): DoctrineAuthenticatorIdentity;
 
 	/**
@@ -138,6 +140,15 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 
 		$this->cookieStorage = $cookieStorage;
 		$this->cookieStorage->setExpiration($expiration, false);
+	}
+
+	/**
+	 * Nejdelší doba přihlášení od jeho vzniku bez ohledu na aktivitu (relativní DateTime řetězec, např.
+	 * '12 hours'); null = jen klouzavá expirace, kterou aktivita prodlužuje donekonečna.
+	 */
+	public function setAbsoluteExpiration(?string $absoluteExpiration): void
+	{
+		$this->absoluteExpiration = $absoluteExpiration;
 	}
 
 	public function setFraudDetection(bool $fraudDetection): void
@@ -325,7 +336,10 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 			return null;
 		}
 
-		if ($storageEntity->getValidUntil() < new DateTime()) {
+		if (
+			$storageEntity->getValidUntil() < new DateTime()
+			|| ($this->absoluteExpiration !== null && $storageEntity->getCreatedAt()->modify('+' . $this->absoluteExpiration) < new DateTimeImmutable())
+		) {
 			if (!headers_sent()) {
 				$this->cookieStorage->clearAuthentication(true);
 			}
@@ -375,6 +389,16 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 
 		/** @var DoctrineAuthenticatorIdentity $identity */
 		if (!$realIdentity = $this->em->getRepository($storageEntity->getObjectClass())->find($storageEntity->getObjectId())) {
+			return null;
+		}
+
+		// Deaktivovaný nebo anonymizovaný uživatel nesmí dál pracovat v session, kterou má z dřívějška
+		if (!$this->isIdentityActive($realIdentity)) {
+			if (!headers_sent()) {
+				$this->cookieStorage->clearAuthentication(true);
+			}
+			$storageEntity->setValidUntil(new DateTimeImmutable());
+			$this->internalEm->flush();
 			return null;
 		}
 		$realIdentity->setAuthToken($token);
@@ -501,19 +525,31 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 	/** @return TIdentity */
 	final public function authenticate(string $username, ?string $password = null, ?string $context = null, array $metadata = []): IIdentity
 	{
-		$this->authLogIdentity = $username;
+		// Bez hesla je $username jednorázový token - do login_attempt a auth logu jen jeho hash,
+		// surový token by z databáze šel použít k přihlášení (v onetime_token je jen hash)
+		$attemptName = $password === null ? 'token:' . hash('sha256', $username) : $username;
+
+		$this->authLogIdentity = $attemptName;
 		try {
-			$this->checkLoginAttempts($username);
+			$this->checkLoginAttempts($attemptName);
 			$user = $this->verifyCredentials($username, $password, $context, $metadata);
 		} catch (AuthenticationException $e) {
-			$this->recordFailedLoginAttempt($username, $e, $context);
+			$this->recordFailedLoginAttempt($attemptName, $e, $context);
 			throw $e;
 		}
 
-		$this->recordSuccessfulLoginAttempt($username);
+		$this->recordSuccessfulLoginAttempt($attemptName);
 
 		$user->setAuthMetadata($metadata);
 		return $user;
+	}
+
+	/**
+	 * Smí se identita přihlásit a zůstat přihlášená - výchozí podle getIsActive(), má-li ji.
+	 */
+	protected function isIdentityActive(DoctrineAuthenticatorIdentity $identity): bool
+	{
+		return !method_exists($identity, 'getIsActive') || $identity->getIsActive();
 	}
 
 	/**

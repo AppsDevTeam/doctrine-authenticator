@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ADT\DoctrineAuthenticator\OTP;
 
 use Doctrine\ORM\EntityManagerInterface;
+use Nette\Security\AuthenticationException;
 use Nette\Security\Authenticator;
 use Nette\Security\Authorizator;
 use Nette\Security\UserStorage;
@@ -25,10 +26,29 @@ class SecurityUser extends \ADT\DoctrineAuthenticator\SecurityUser
 		parent::__construct($storage, $authenticator, $authorizator);
 
 		$this->onLoggedIn[] = function(SecurityUser $securityUser) use ($em) {
-			if ($onetimeToken = $securityUser->getIdentity()->getOnetimeToken()) {
-				$onetimeToken->setUsedAt(new \DateTimeImmutable());
-				$em->flush();
+			if (!$onetimeToken = $securityUser->getIdentity()->getOnetimeToken()) {
+				return;
 			}
+
+			// Atomicky: souběžné requesty se stejným tokenem projdou ověřením všechny, přihlášení dokončí
+			// jen ten, kterému se podaří token označit jako použitý
+			$usedAt = new \DateTimeImmutable();
+			$claimed = $em->createQueryBuilder()
+				->update(OnetimeToken::class, 'ot')
+				->set('ot.usedAt', ':usedAt')
+				->where('ot.id = :id')
+				->andWhere('ot.usedAt IS NULL')
+				->setParameter('usedAt', $usedAt)
+				->setParameter('id', $onetimeToken->getId())
+				->getQuery()
+				->execute();
+
+			if ($claimed !== 1) {
+				$securityUser->logout(true);
+				throw new AuthenticationException('One-time token has already been used.');
+			}
+
+			$onetimeToken->setUsedAt($usedAt);
 		};
 	}
 }

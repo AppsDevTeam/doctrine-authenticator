@@ -49,12 +49,16 @@ class OnetimeTokenAuthenticator extends DoctrineAuthenticator
 		if (!$password) {
 			/** @var OnetimeToken $onetimeToken */
 			if (!$onetimeToken = $this->onetimeTokenService->findToken(OnetimeTokenTypeEnum::LOGIN, $user, markAsUsed: false)) {
-				throw new AuthenticationException('Token ' . $user . ' not found.');
+				throw new AuthenticationException('Token not found.');
 			}
 
 			/** @var Identity $identity */
 			if (!$identity = $this->em->getRepository($onetimeToken->getObjectClass())->find($onetimeToken->getObjectId())) {
 				throw new AuthenticationException("Identity not found for token " . $onetimeToken->getId());
+			}
+
+			if (!$this->isIdentityActive($identity)) {
+				throw new AuthenticationException('Identity is not active.');
 			}
 		} else {
 			/** @var Identity $identity */

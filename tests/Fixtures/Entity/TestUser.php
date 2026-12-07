@@ -22,6 +22,9 @@ class TestUser implements DoctrineAuthenticatorIdentity
 
 	private ?string $context = null;
 
+	#[ORM\Column]
+	private bool $isActive = true;
+
 	public function __construct(string $id)
 	{
 		$this->id = $id;
@@ -71,6 +74,17 @@ class TestUser implements DoctrineAuthenticatorIdentity
 	{
 		$this->context = $context;
 
+		return $this;
+	}
+
+	public function getIsActive(): bool
+	{
+		return $this->isActive;
+	}
+
+	public function setIsActive(bool $isActive): static
+	{
+		$this->isActive = $isActive;
 		return $this;
 	}
 }
