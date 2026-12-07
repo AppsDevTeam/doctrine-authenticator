@@ -51,7 +51,10 @@ class SecurityUser extends \ADT\DoctrineAuthenticator\SecurityUser
 			}
 
 			$onetimeToken->setUsedAt($usedAt);
-			new OnetimeTokenService($em)->invalidateOtherTokens($onetimeToken);
+			// Služba authenticatoru nese nastavení zneplatnění (setInvalidateOtherTokensCallback())
+			$authenticator = $securityUser->getAuthenticator();
+			($authenticator instanceof OnetimeTokenAuthenticator ? $authenticator->getOnetimeTokenService() : new OnetimeTokenService($em))
+				->invalidateOtherTokens($onetimeToken);
 		};
 	}
 }

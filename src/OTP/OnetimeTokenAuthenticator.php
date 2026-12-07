@@ -35,6 +35,11 @@ class OnetimeTokenAuthenticator extends DoctrineAuthenticator
 		parent::__construct($expiration, $cookieStorage, $em, $httpRequest);
 	}
 
+	public function getOnetimeTokenService(): OnetimeTokenService
+	{
+		return $this->onetimeTokenService;
+	}
+
 	protected function verifyPassword(#[\SensitiveParameter] string $password, string $hash): bool
 	{
 		return new Passwords()->verify($password, $hash);
