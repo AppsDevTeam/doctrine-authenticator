@@ -160,6 +160,10 @@ final class OnetimeTokenService
 	 * Sets validUntil to now instead of usedAt: the tokens were not used, and the limit per IP counts
 	 * only unused ones. A token with neither an identifier nor an owner is left alone - nothing ties
 	 * it to the others.
+	 *
+	 * Candidates are selected in SQL, which compares the identifier by the column collation (on MySQL
+	 * ignoring diacritics and case), and only those sent to the same identifier (isSameIdentifier())
+	 * are invalidated - a code proved for "gmáil.com" must not invalidate the pending code of "gmail.com".
 	 */
 	private function invalidateTokens(string $type, ?string $identifier, ?string $objectClass, ?int $objectId, ?int $exceptId = null): void
 	{
@@ -170,8 +174,8 @@ final class OnetimeTokenService
 
 		$now = new DateTimeImmutable();
 		$qb = $this->em->createQueryBuilder()
-			->update(OnetimeToken::class, 'ot')
-			->set('ot.validUntil', ':now')
+			->select('ot.id', 'ot.identifier', 'ot.objectClass', 'ot.objectId')
+			->from(OnetimeToken::class, 'ot')
 			->where('ot.type = :type')
 			->andWhere('ot.usedAt IS NULL')
 			->andWhere('ot.validUntil > :now')
@@ -195,7 +199,28 @@ final class OnetimeTokenService
 				->setParameter('exceptId', $exceptId);
 		}
 
-		$qb->getQuery()->execute();
+		$ids = [];
+		foreach ($qb->getQuery()->getArrayResult() as $row) {
+			$sameOwner = $owner && $row['objectClass'] === $objectClass && (string) $row['objectId'] === (string) $objectId;
+			$sameIdentifier = $identifier !== null && $row['identifier'] !== null && self::isSameIdentifier($row['identifier'], $identifier);
+			if ($sameOwner || $sameIdentifier) {
+				$ids[] = $row['id'];
+			}
+		}
+		if (!$ids) {
+			return;
+		}
+
+		$this->em->createQueryBuilder()
+			->update(OnetimeToken::class, 'ot')
+			->set('ot.validUntil', ':now')
+			->where('ot.id IN (:ids)')
+			->andWhere('ot.usedAt IS NULL')
+			->andWhere('ot.validUntil > :now')
+			->setParameter('ids', $ids)
+			->setParameter('now', $now)
+			->getQuery()
+			->execute();
 	}
 
 	public static function isSameIdentifier(string $a, string $b): bool

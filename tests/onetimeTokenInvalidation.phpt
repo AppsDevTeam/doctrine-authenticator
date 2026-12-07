@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use ADT\DoctrineAuthenticator\OTP\OnetimeToken;
 use ADT\DoctrineAuthenticator\OTP\OnetimeTokenService;
 use ADT\DoctrineAuthenticator\OTP\OnetimeTokenTypeEnum;
 use ADT\DoctrineAuthenticator\OTP\SecurityUser;
@@ -9,6 +10,8 @@ use ADT\DoctrineAuthenticator\Tests\Entity\TestOtpUser;
 use ADT\DoctrineAuthenticator\Tests\TestAuthenticator;
 use ADT\DoctrineAuthenticator\Tests\TestOnetimeTokenAuthenticator;
 use ADT\DoctrineAuthenticator\Tests\TestUserStorage;
+use Doctrine\ORM\EntityManagerInterface;
+use Nette\Security\AuthenticationException;
 use Tester\Assert;
 
 /**
@@ -96,4 +99,80 @@ test('token bez identifikatoru i vlastnika zustane platny', function () use ($to
 	$tokens->saveToken(OnetimeTokenTypeEnum::LOGIN, $validUntil, checkLimit: false, invalidatePrevious: true);
 
 	Assert::true(isValid($tokens, $volny));
+});
+
+
+/**
+ * SQLite porovnává binárně - sloupec identifier dostane kolaci, která jako MySQL ignoruje diakritiku
+ * i velikost písmen, aby test ověřil, že se příjemce porovnává v PHP, ne v SQL.
+ */
+function emWithAccentInsensitiveIdentifier(): EntityManagerInterface
+{
+	$dbFile = tempnam(sys_get_temp_dir(), 'inv') . '.sqlite';
+	register_shutdown_function(fn() => @unlink($dbFile));
+	$em = TestAuthenticator::createEntityManagerOn($dbFile, [__DIR__ . '/Fixtures/Entity']);
+
+	$fold = fn(string $value) => strtolower(strtr($value, ['á' => 'a', 'Á' => 'A']));
+	$pdo = $em->getConnection()->getNativeConnection();
+	$pdo->createCollation('ACCENT_CI', fn(string $a, string $b) => strcmp($fold($a), $fold($b)));
+
+	$table = $em->getClassMetadata(OnetimeToken::class)->getTableName();
+	$sql = $pdo->query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = '$table'")->fetchColumn();
+	$pdo->exec("DROP TABLE $table");
+	$pdo->exec(str_replace('identifier VARCHAR(255) DEFAULT NULL', 'identifier VARCHAR(255) DEFAULT NULL COLLATE ACCENT_CI', $sql, $count));
+	Assert::same(1, $count);
+
+	return $em;
+}
+
+
+test('overeni kodu podobne vypadajiciho kontaktu nezneplatni kod obeti (kolace MySQL)', function () {
+	$em = emWithAccentInsensitiveIdentifier();
+	$tokens = new OnetimeTokenService($em);
+	$validUntil = new DateTimeImmutable('+1 hour');
+
+	$obet = $tokens->saveToken(OnetimeTokenTypeEnum::VERIFICATION, $validUntil, identifier: 'jan@gmail.com', length: 4, checkLimit: false);
+	$jinaVelikost = $tokens->saveToken(OnetimeTokenTypeEnum::VERIFICATION, $validUntil, identifier: 'JAN@gmail.com', length: 4, checkLimit: false);
+	$utocnik = $tokens->saveToken(OnetimeTokenTypeEnum::VERIFICATION, $validUntil, identifier: 'jan@gmáil.com', length: 4, checkLimit: false);
+
+	// databáze identifikátory nerozliší - kandidáty vybere SQL všechny
+	$table = $em->getClassMetadata(OnetimeToken::class)->getTableName();
+	Assert::same(3, (int) $em->getConnection()->fetchOne("SELECT COUNT(*) FROM $table WHERE identifier = ?", ['jan@gmáil.com']));
+
+	Assert::notNull(new TestOnetimeTokenAuthenticator($em)->verifyToken(OnetimeTokenTypeEnum::VERIFICATION, $utocnik, 'jan@gmáil.com'));
+
+	Assert::notNull($tokens->findToken(OnetimeTokenTypeEnum::VERIFICATION, $obet, 'jan@gmail.com', markAsUsed: false));
+	Assert::notNull($tokens->findToken(OnetimeTokenTypeEnum::VERIFICATION, $jinaVelikost, 'JAN@gmail.com', markAsUsed: false));
+
+	// stejný příjemce (liší se jen velikostí ASCII písmen) zneplatněný je
+	Assert::notNull(new TestOnetimeTokenAuthenticator($em)->verifyToken(OnetimeTokenTypeEnum::VERIFICATION, $obet, 'jan@gmail.com'));
+	Assert::null($tokens->findToken(OnetimeTokenTypeEnum::VERIFICATION, $jinaVelikost, 'JAN@gmail.com', markAsUsed: false));
+});
+
+
+test('invalidatePrevious nezneplatni kod podobne vypadajiciho kontaktu (kolace MySQL)', function () {
+	$em = emWithAccentInsensitiveIdentifier();
+	$tokens = new OnetimeTokenService($em);
+	$validUntil = new DateTimeImmutable('+1 hour');
+
+	$obet = $tokens->saveToken(OnetimeTokenTypeEnum::VERIFICATION, $validUntil, identifier: 'jan@gmail.com', length: 4, checkLimit: false);
+	$tokens->saveToken(OnetimeTokenTypeEnum::VERIFICATION, $validUntil, identifier: 'jan@gmáil.com', length: 4, checkLimit: false, invalidatePrevious: true);
+
+	Assert::notNull($tokens->findToken(OnetimeTokenTypeEnum::VERIFICATION, $obet, 'jan@gmail.com', markAsUsed: false));
+});
+
+
+test('token zneplatneny mezi overenim a dokoncenim prihlaseni neprihlasi', function () use ($em, $tokens, $jan, $validUntil) {
+	$prvni = $tokens->saveToken(OnetimeTokenTypeEnum::LOGIN, $validUntil, $jan, checkLimit: false);
+	$druhy = $tokens->saveToken(OnetimeTokenTypeEnum::LOGIN, $validUntil, $jan, checkLimit: false);
+
+	$authenticator = new TestOnetimeTokenAuthenticator($em);
+	$identity = $authenticator->authenticate($prvni);
+
+	// mezitím se jiný token příjemce použil a ostatní zneplatnil
+	$tokens->invalidateOtherTokens($tokens->findToken(OnetimeTokenTypeEnum::LOGIN, $druhy));
+
+	$securityUser = new SecurityUser($em, new TestUserStorage(), $authenticator);
+	Assert::exception(fn() => $securityUser->login($identity), AuthenticationException::class);
+	Assert::false($securityUser->isLoggedIn());
 });
