@@ -536,14 +536,23 @@ ALTER TABLE session ADD endedAt DATETIME DEFAULT NULL;
 UPDATE session SET endedAt = validUntil WHERE validUntil < NOW();
 ```
 
-### A used token invalidates the other tokens of its recipient
+### A used token can invalidate the other tokens of its recipient
 
-Once a token signs in (`SecurityUser` after `login()`) or proves a contact
-(`OnetimeTokenAuthenticator::verifyToken()` with `markAsUsed`), the other unused tokens of the
-same type sent to the same identifier or owned by the same entity stop being valid
-(`OnetimeTokenService::invalidateOtherTokens()`, `validUntil` set to now). They used to stay
-valid until they expired, and with a short code every token valid at the same time is one
-more chance for each guess. The identifier is compared like in `findToken()` (only ASCII case
+Off by default (2.18.0 did it always). Turned on by a callback that gets the used token and
+returns whether to invalidate - the project decides per token type, or reads a setting:
+
+```php
+$onetimeTokenService->setInvalidateOtherTokensCallback(
+	fn(OnetimeToken $token): bool => $token->getType() === OnetimeTokenTypeEnum::VERIFICATION->value,
+);
+```
+
+When on, once a token signs in (`SecurityUser` after `login()`, through the service of its
+`OnetimeTokenAuthenticator`) or proves a contact (`OnetimeTokenAuthenticator::verifyToken()` with
+`markAsUsed`), the other unused tokens of the same type sent to the same identifier or owned by the
+same entity stop being valid (`OnetimeTokenService::invalidateOtherTokens()`, `validUntil` set to
+now). Otherwise they stay valid until they expire - with a short code every token valid at the same
+time is one more chance for each guess, while a recipient who asked for a link twice can use either. The identifier is compared like in `findToken()` (only ASCII case
 is ignored), not by the column collation, so proving a code for `user@gmáil.com` does not
 invalidate the pending code of `user@gmail.com`. A token invalidated between its check and
 `login()` no longer signs in.

@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace ADT\DoctrineAuthenticator\OTP;
 
 use ADT\DoctrineComponents\Entities\Entity;
+use Closure;
 use DateTimeImmutable;
 use Doctrine\ORM\EntityManagerInterface;
 use InvalidArgumentException;
@@ -17,8 +18,23 @@ final class OnetimeTokenService
 
 	private ?string $hashKey = null;
 
+	/** @var (Closure(OnetimeToken): bool)|null */
+	protected ?Closure $invalidateOtherTokensCallback = null;
+
 	public function __construct(protected EntityManagerInterface $em)
 	{
+	}
+
+	/**
+	 * Turns on invalidateOtherTokens(): the callback gets the used token and decides whether the other
+	 * tokens of its recipient stop being valid. Without a callback nothing is invalidated - a recipient
+	 * who asked for a link twice can still use the other one.
+	 *
+	 * @param (Closure(OnetimeToken): bool)|null $callback
+	 */
+	public function setInvalidateOtherTokensCallback(?Closure $callback): void
+	{
+		$this->invalidateOtherTokensCallback = $callback;
 	}
 
 	/**
@@ -142,11 +158,15 @@ final class OnetimeTokenService
 
 	/**
 	 * Invalidates the unused tokens of the same type sent to the same identifier or owned by the same
-	 * entity as $onetimeToken. Called once the token signed in or proved a contact - the others only
-	 * keep the window for guessing open.
+	 * entity as $onetimeToken, when setInvalidateOtherTokensCallback() allows it. Called once the token
+	 * signed in or proved a contact - the others only keep the window for guessing open.
 	 */
 	public function invalidateOtherTokens(OnetimeToken $onetimeToken): void
 	{
+		if (!$this->invalidateOtherTokensCallback || !($this->invalidateOtherTokensCallback)($onetimeToken)) {
+			return;
+		}
+
 		$this->invalidateTokens(
 			$onetimeToken->getType(),
 			$onetimeToken->getIdentifier(),

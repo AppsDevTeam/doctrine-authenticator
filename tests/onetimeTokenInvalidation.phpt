@@ -15,9 +15,10 @@ use Nette\Security\AuthenticationException;
 use Tester\Assert;
 
 /**
- * Po přihlášení nebo ověření kontaktu tokenem ostatní tokeny stejného příjemce neplatí, volitelně
- * neplatí ani starší tokeny po vydání nového (saveToken invalidatePrevious) - s krátkým kódem je
- * každý současně platný token další šance pro každý pokus.
+ * Po přihlášení nebo ověření kontaktu tokenem ostatní tokeny stejného příjemce neplatí, když to
+ * zapne setInvalidateOtherTokensCallback() (výchozí stav vypnuto), volitelně neplatí ani starší
+ * tokeny po vydání nového (saveToken invalidatePrevious) - s krátkým kódem je každý současně platný
+ * token další šance pro každý pokus.
  */
 
 require __DIR__ . '/bootstrap.php';
@@ -32,7 +33,14 @@ $em->persist($jan);
 $em->persist($eva);
 $em->flush();
 
-$tokens = new OnetimeTokenService($em);
+function invalidatingTokens(EntityManagerInterface $em): OnetimeTokenService
+{
+	$tokens = new OnetimeTokenService($em);
+	$tokens->setInvalidateOtherTokensCallback(fn(OnetimeToken $token) => true);
+	return $tokens;
+}
+
+$tokens = invalidatingTokens($em);
 $validUntil = new DateTimeImmutable('+1 hour');
 
 function isValid(OnetimeTokenService $tokens, string $token, ?string $identifier = null): bool
@@ -46,7 +54,7 @@ test('po prihlaseni tokenem neplati ostatni tokeny stejne identity', function ()
 	$druhy = $tokens->saveToken(OnetimeTokenTypeEnum::LOGIN, $validUntil, $jan, checkLimit: false);
 	$cizi = $tokens->saveToken(OnetimeTokenTypeEnum::LOGIN, $validUntil, $eva, checkLimit: false);
 
-	$authenticator = new TestOnetimeTokenAuthenticator($em);
+	$authenticator = new TestOnetimeTokenAuthenticator($em, $tokens);
 	$securityUser = new SecurityUser($em, new TestUserStorage(), $authenticator);
 	$securityUser->login($authenticator->authenticate($druhy));
 
@@ -61,7 +69,7 @@ test('po overeni kontaktu neplati ostatni kody poslane na stejny kontakt', funct
 	$druhy = $tokens->saveToken(OnetimeTokenTypeEnum::VERIFICATION, $validUntil, identifier: '+420777000001', length: 4, checkLimit: false);
 	$jinyKontakt = $tokens->saveToken(OnetimeTokenTypeEnum::VERIFICATION, $validUntil, identifier: '+420777000002', length: 4, checkLimit: false);
 
-	$authenticator = new TestOnetimeTokenAuthenticator($em);
+	$authenticator = new TestOnetimeTokenAuthenticator($em, $tokens);
 	Assert::notNull($authenticator->verifyToken(OnetimeTokenTypeEnum::VERIFICATION, $druhy, '+420777000001'));
 
 	Assert::null($tokens->findToken(OnetimeTokenTypeEnum::VERIFICATION, $prvni, '+420777000001', markAsUsed: false));
@@ -73,7 +81,7 @@ test('overeni bez spotrebovani tokenu ostatni nezneplatni', function () use ($em
 	$prvni = $tokens->saveToken(OnetimeTokenTypeEnum::VERIFICATION, $validUntil, identifier: '+420777000003', length: 4, checkLimit: false);
 	$druhy = $tokens->saveToken(OnetimeTokenTypeEnum::VERIFICATION, $validUntil, identifier: '+420777000003', length: 4, checkLimit: false);
 
-	$authenticator = new TestOnetimeTokenAuthenticator($em);
+	$authenticator = new TestOnetimeTokenAuthenticator($em, $tokens);
 	Assert::notNull($authenticator->verifyToken(OnetimeTokenTypeEnum::VERIFICATION, $druhy, '+420777000003', markAsUsed: false));
 
 	Assert::notNull($tokens->findToken(OnetimeTokenTypeEnum::VERIFICATION, $prvni, '+420777000003', markAsUsed: false));
@@ -128,7 +136,7 @@ function emWithAccentInsensitiveIdentifier(): EntityManagerInterface
 
 test('overeni kodu podobne vypadajiciho kontaktu nezneplatni kod obeti (kolace MySQL)', function () {
 	$em = emWithAccentInsensitiveIdentifier();
-	$tokens = new OnetimeTokenService($em);
+	$tokens = invalidatingTokens($em);
 	$validUntil = new DateTimeImmutable('+1 hour');
 
 	$obet = $tokens->saveToken(OnetimeTokenTypeEnum::VERIFICATION, $validUntil, identifier: 'jan@gmail.com', length: 4, checkLimit: false);
@@ -139,20 +147,20 @@ test('overeni kodu podobne vypadajiciho kontaktu nezneplatni kod obeti (kolace M
 	$table = $em->getClassMetadata(OnetimeToken::class)->getTableName();
 	Assert::same(3, (int) $em->getConnection()->fetchOne("SELECT COUNT(*) FROM $table WHERE identifier = ?", ['jan@gmáil.com']));
 
-	Assert::notNull(new TestOnetimeTokenAuthenticator($em)->verifyToken(OnetimeTokenTypeEnum::VERIFICATION, $utocnik, 'jan@gmáil.com'));
+	Assert::notNull(new TestOnetimeTokenAuthenticator($em, $tokens)->verifyToken(OnetimeTokenTypeEnum::VERIFICATION, $utocnik, 'jan@gmáil.com'));
 
 	Assert::notNull($tokens->findToken(OnetimeTokenTypeEnum::VERIFICATION, $obet, 'jan@gmail.com', markAsUsed: false));
 	Assert::notNull($tokens->findToken(OnetimeTokenTypeEnum::VERIFICATION, $jinaVelikost, 'JAN@gmail.com', markAsUsed: false));
 
 	// stejný příjemce (liší se jen velikostí ASCII písmen) zneplatněný je
-	Assert::notNull(new TestOnetimeTokenAuthenticator($em)->verifyToken(OnetimeTokenTypeEnum::VERIFICATION, $obet, 'jan@gmail.com'));
+	Assert::notNull(new TestOnetimeTokenAuthenticator($em, $tokens)->verifyToken(OnetimeTokenTypeEnum::VERIFICATION, $obet, 'jan@gmail.com'));
 	Assert::null($tokens->findToken(OnetimeTokenTypeEnum::VERIFICATION, $jinaVelikost, 'JAN@gmail.com', markAsUsed: false));
 });
 
 
 test('invalidatePrevious nezneplatni kod podobne vypadajiciho kontaktu (kolace MySQL)', function () {
 	$em = emWithAccentInsensitiveIdentifier();
-	$tokens = new OnetimeTokenService($em);
+	$tokens = invalidatingTokens($em);
 	$validUntil = new DateTimeImmutable('+1 hour');
 
 	$obet = $tokens->saveToken(OnetimeTokenTypeEnum::VERIFICATION, $validUntil, identifier: 'jan@gmail.com', length: 4, checkLimit: false);
@@ -166,7 +174,7 @@ test('token zneplatneny mezi overenim a dokoncenim prihlaseni neprihlasi', funct
 	$prvni = $tokens->saveToken(OnetimeTokenTypeEnum::LOGIN, $validUntil, $jan, checkLimit: false);
 	$druhy = $tokens->saveToken(OnetimeTokenTypeEnum::LOGIN, $validUntil, $jan, checkLimit: false);
 
-	$authenticator = new TestOnetimeTokenAuthenticator($em);
+	$authenticator = new TestOnetimeTokenAuthenticator($em, $tokens);
 	$identity = $authenticator->authenticate($prvni);
 
 	// mezitím se jiný token příjemce použil a ostatní zneplatnil
@@ -175,4 +183,45 @@ test('token zneplatneny mezi overenim a dokoncenim prihlaseni neprihlasi', funct
 	$securityUser = new SecurityUser($em, new TestUserStorage(), $authenticator);
 	Assert::exception(fn() => $securityUser->login($identity), AuthenticationException::class);
 	Assert::false($securityUser->isLoggedIn());
+});
+
+
+test('bez callbacku zustanou ostatni tokeny prijemce platne (vychozi stav)', function () use ($em, $jan, $validUntil) {
+	$tokens = new OnetimeTokenService($em);
+	$prvni = $tokens->saveToken(OnetimeTokenTypeEnum::LOGIN, $validUntil, $jan, checkLimit: false);
+	$druhy = $tokens->saveToken(OnetimeTokenTypeEnum::LOGIN, $validUntil, $jan, checkLimit: false);
+	$kod = $tokens->saveToken(OnetimeTokenTypeEnum::VERIFICATION, $validUntil, identifier: '+420777000009', length: 4, checkLimit: false);
+	$dalsiKod = $tokens->saveToken(OnetimeTokenTypeEnum::VERIFICATION, $validUntil, identifier: '+420777000009', length: 4, checkLimit: false);
+
+	$authenticator = new TestOnetimeTokenAuthenticator($em, $tokens);
+	$securityUser = new SecurityUser($em, new TestUserStorage(), $authenticator);
+	$securityUser->login($authenticator->authenticate($druhy));
+	Assert::notNull($authenticator->verifyToken(OnetimeTokenTypeEnum::VERIFICATION, $kod, '+420777000009'));
+
+	Assert::true($securityUser->isLoggedIn());
+	Assert::true(isValid($tokens, $prvni));
+	Assert::notNull($tokens->findToken(OnetimeTokenTypeEnum::VERIFICATION, $dalsiKod, '+420777000009', markAsUsed: false));
+});
+
+
+test('callback dostane pouzity token a muze zneplatneni odmitnout', function () use ($em, $jan, $eva, $validUntil) {
+	$tokens = new OnetimeTokenService($em);
+	$called = [];
+	$tokens->setInvalidateOtherTokensCallback(function (OnetimeToken $token) use (&$called) {
+		$called[] = $token->getType();
+		return $token->getType() === OnetimeTokenTypeEnum::VERIFICATION->value;
+	});
+
+	$prvni = $tokens->saveToken(OnetimeTokenTypeEnum::LOGIN, $validUntil, $eva, checkLimit: false);
+	$druhy = $tokens->saveToken(OnetimeTokenTypeEnum::LOGIN, $validUntil, $eva, checkLimit: false);
+	$kod = $tokens->saveToken(OnetimeTokenTypeEnum::VERIFICATION, $validUntil, identifier: '+420777000010', length: 4, checkLimit: false);
+	$dalsiKod = $tokens->saveToken(OnetimeTokenTypeEnum::VERIFICATION, $validUntil, identifier: '+420777000010', length: 4, checkLimit: false);
+
+	$authenticator = new TestOnetimeTokenAuthenticator($em, $tokens);
+	new SecurityUser($em, new TestUserStorage(), $authenticator)->login($authenticator->authenticate($druhy));
+	$authenticator->verifyToken(OnetimeTokenTypeEnum::VERIFICATION, $kod, '+420777000010');
+
+	Assert::same([OnetimeTokenTypeEnum::LOGIN->value, OnetimeTokenTypeEnum::VERIFICATION->value], $called);
+	Assert::true(isValid($tokens, $prvni));
+	Assert::null($tokens->findToken(OnetimeTokenTypeEnum::VERIFICATION, $dalsiKod, '+420777000010', markAsUsed: false));
 });
