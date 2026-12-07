@@ -49,6 +49,7 @@ class SecurityUser extends \ADT\DoctrineAuthenticator\SecurityUser
 			}
 
 			$onetimeToken->setUsedAt($usedAt);
+			new OnetimeTokenService($em)->invalidateOtherTokens($onetimeToken);
 		};
 	}
 }

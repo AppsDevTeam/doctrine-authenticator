@@ -58,15 +58,23 @@ final class OnetimeTokenService
 	 * come with sending, not with using. The identifier is compared by the column collation, so
 	 * a differently written address does not get a budget of its own.
 	 *
+	 * $invalidatePrevious invalidates the unused tokens of the same type sent to the same identifier or
+	 * owned by the same entity, so only the newest one is valid. With a short code every token that is
+	 * valid at the same time is one more chance for each guess. Off by default - a project that sends
+	 * a code to several contacts at once (SMS and e-mail) expects all of them to work.
+	 *
 	 * @throws TooManyTokenAttemptsException
 	 */
-	public function saveToken(OnetimeTokenType $type, DateTimeImmutable $validUntil, ?Entity $entity = null, ?string $identifier = null, int $length = 32, bool $checkLimit = true, ?int $maxPerIdentifier = null): string
+	public function saveToken(OnetimeTokenType $type, DateTimeImmutable $validUntil, ?Entity $entity = null, ?string $identifier = null, int $length = 32, bool $checkLimit = true, ?int $maxPerIdentifier = null, bool $invalidatePrevious = false): string
 	{
 		if ($checkLimit) {
 			$this->checkTokenLimit();
 		}
 		if ($maxPerIdentifier !== null && $identifier !== null) {
 			$this->checkIdentifierLimit($identifier, $maxPerIdentifier);
+		}
+		if ($invalidatePrevious) {
+			$this->invalidateTokens($type->value, $identifier, $entity ? $entity::class : null, $entity?->getId());
 		}
 
 		$token = Random::generate($length, '123456789ABCDEFGHJKLMNPQRSTUVWXYZ');
@@ -130,6 +138,64 @@ final class OnetimeTokenService
 		}
 
 		return $onetimeToken;
+	}
+
+	/**
+	 * Invalidates the unused tokens of the same type sent to the same identifier or owned by the same
+	 * entity as $onetimeToken. Called once the token signed in or proved a contact - the others only
+	 * keep the window for guessing open.
+	 */
+	public function invalidateOtherTokens(OnetimeToken $onetimeToken): void
+	{
+		$this->invalidateTokens(
+			$onetimeToken->getType(),
+			$onetimeToken->getIdentifier(),
+			$onetimeToken->getObjectClass(),
+			$onetimeToken->getObjectId(),
+			$onetimeToken->getId(),
+		);
+	}
+
+	/**
+	 * Sets validUntil to now instead of usedAt: the tokens were not used, and the limit per IP counts
+	 * only unused ones. A token with neither an identifier nor an owner is left alone - nothing ties
+	 * it to the others.
+	 */
+	private function invalidateTokens(string $type, ?string $identifier, ?string $objectClass, ?int $objectId, ?int $exceptId = null): void
+	{
+		$owner = $objectClass !== null && $objectId !== null;
+		if ($identifier === null && !$owner) {
+			return;
+		}
+
+		$now = new DateTimeImmutable();
+		$qb = $this->em->createQueryBuilder()
+			->update(OnetimeToken::class, 'ot')
+			->set('ot.validUntil', ':now')
+			->where('ot.type = :type')
+			->andWhere('ot.usedAt IS NULL')
+			->andWhere('ot.validUntil > :now')
+			->setParameter('type', $type)
+			->setParameter('now', $now);
+
+		$sameRecipient = [];
+		if ($identifier !== null) {
+			$sameRecipient[] = 'ot.identifier = :identifier';
+			$qb->setParameter('identifier', $identifier);
+		}
+		if ($owner) {
+			$sameRecipient[] = '(ot.objectClass = :objectClass AND ot.objectId = :objectId)';
+			$qb->setParameter('objectClass', $objectClass)
+				->setParameter('objectId', $objectId);
+		}
+		$qb->andWhere(implode(' OR ', $sameRecipient));
+
+		if ($exceptId !== null) {
+			$qb->andWhere('ot.id != :exceptId')
+				->setParameter('exceptId', $exceptId);
+		}
+
+		$qb->getQuery()->execute();
 	}
 
 	public static function isSameIdentifier(string $a, string $b): bool

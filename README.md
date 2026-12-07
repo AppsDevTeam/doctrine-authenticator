@@ -536,6 +536,19 @@ ALTER TABLE session ADD endedAt DATETIME DEFAULT NULL;
 UPDATE session SET endedAt = validUntil WHERE validUntil < NOW();
 ```
 
+### A used token invalidates the other tokens of its recipient
+
+Once a token signs in (`SecurityUser` after `login()`) or proves a contact
+(`OnetimeTokenAuthenticator::verifyToken()` with `markAsUsed`), the other unused tokens of the
+same type sent to the same identifier or owned by the same entity stop being valid
+(`OnetimeTokenService::invalidateOtherTokens()`, `validUntil` set to now). They used to stay
+valid until they expired, and with a short code every token valid at the same time is one
+more chance for each guess.
+
+New, optional: `saveToken(..., invalidatePrevious: true)` invalidates the earlier unused tokens
+of the recipient when issuing a new one, so only the newest code works. Off by default - a
+project that sends a code to several contacts at once expects all of them to work.
+
 ### `session.ip` holds IPv6 addresses
 
 `StorageEntity::$ip` used to be `VARCHAR(15)`, which only fits IPv4. A request

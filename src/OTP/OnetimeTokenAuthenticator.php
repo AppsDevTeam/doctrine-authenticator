@@ -113,6 +113,7 @@ class OnetimeTokenAuthenticator extends DoctrineAuthenticator
 		if ($markAsUsed) {
 			$onetimeToken->setUsedAt(new DateTimeImmutable());
 			$this->em->flush();
+			$this->onetimeTokenService->invalidateOtherTokens($onetimeToken);
 		}
 
 		return $onetimeToken;
