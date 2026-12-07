@@ -51,6 +51,10 @@ class StorageEntity
 	#[Column(type: 'json', nullable: true)]
 	protected ?array $fraudData = null;
 
+	/** Konec session je ohlášený ($onAuthEvent, auth log) - stará cookie ho už neohlásí znovu */
+	#[Column(nullable: true)]
+	protected ?DateTimeImmutable $endedAt = null;
+
 	#[Column(type: 'json', nullable: true)]
 	protected ?array $metadata = null;
 
@@ -86,6 +90,17 @@ class StorageEntity
 	public function setValidUntil(DateTimeImmutable $validUntil): self
 	{
 		$this->validUntil = $validUntil;
+		return $this;
+	}
+
+	public function getEndedAt(): ?DateTimeImmutable
+	{
+		return $this->endedAt;
+	}
+
+	public function end(): self
+	{
+		$this->validUntil = $this->endedAt = new DateTimeImmutable();
 		return $this;
 	}
 

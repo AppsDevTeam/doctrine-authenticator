@@ -370,7 +370,7 @@ the `auth_log` table:
 | `login` | successful login (written in the same transaction as the session row) |
 | `login_failed` | failed login - records the entered identity and the exception class |
 | `login_blocked` | attempt rejected by the login-attempt protection |
-| `logout` | session invalidated via `clearIdentity()` / `clearSession()` |
+| `logout` | session invalidated via `clearIdentity()` / `clearSession()`; ended on wake-up with a reason: `identity is not active`, `absolute expiration`, or `expiration` (sliding expiration passed - recorded once, by the first request that comes with the expired cookie) |
 | `fraud_detected` | session killed because IP and User-Agent both changed |
 | `invalid_token` | cookie token not found (metadata contains its sha256 for correlation with `session.token`) |
 
@@ -413,6 +413,9 @@ php bin/console doctrine-authenticator:clear-expired-sessions 30
 
 Run it periodically (e.g. via cron) to keep the `session` table clean.
 
+A session that expires and is never used again is deleted without a `logout` event -
+the expiration is only recorded when the expired cookie comes back.
+
 ## Upgrading
 
 ### A one-time token typed as the password signs in only its owner
@@ -449,6 +452,21 @@ New, both optional:
   e-mail or phone number) against the [login attempt throttling](#login-attempt-throttling)
   under the identifier, so a short code has no guessing budget next to the sign-in one.
   Only a token bound to the identifier proves it; a wrong one counts as a failed sign-in.
+
+### Sliding expiration is recorded as `logout`
+
+A request with a session whose sliding expiration has passed now dispatches `logout` with
+reason `expiration` (`$onAuthEvent`, auth log), like the other ways a session ends. The new
+nullable column `session.endedAt` marks a session whose end has been recorded, so the same
+expired cookie sent again (parallel requests, a client ignoring the cleared cookie) does not
+record it again, and the cookie of a session ended by logout or fraud detection does not record
+a second end. Generate a migration and mark sessions that had already ended before the upgrade
+(column names depend on the naming strategy):
+
+```sql
+ALTER TABLE session ADD endedAt DATETIME DEFAULT NULL;
+UPDATE session SET endedAt = validUntil WHERE validUntil < NOW();
+```
 
 ### `session.ip` holds IPv6 addresses
 
