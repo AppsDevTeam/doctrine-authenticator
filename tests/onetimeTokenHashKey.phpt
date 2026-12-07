@@ -88,6 +88,29 @@ test('kratky nebo prazdny klic se odmitne', function () use ($em) {
 });
 
 
+test('klic ani token nejsou v argumentech stack trace (bluescreen Tracy)', function () use ($em) {
+	ini_set('zend.exception_ignore_args', '0');
+	$key = 'kratky-tajny-klic';
+	$e = Assert::exception(fn() => new OnetimeTokenService($em)->setHashKey($key), InvalidArgumentException::class);
+	Assert::type(SensitiveParameterValue::class, $e->getTrace()[0]['args'][0]);
+
+	foreach ([
+		[OnetimeTokenService::class, 'setHashKey', 0],
+		[OnetimeTokenService::class, 'hashToken', 0],
+		[OnetimeTokenService::class, 'findToken', 1],
+		[TestOnetimeTokenAuthenticator::class, 'authenticate', 0],
+		[TestOnetimeTokenAuthenticator::class, 'authenticate', 1],
+		[TestOnetimeTokenAuthenticator::class, 'verifyCredentials', 0],
+		[TestOnetimeTokenAuthenticator::class, 'verifyCredentials', 1],
+		[TestOnetimeTokenAuthenticator::class, 'verifyToken', 1],
+		[TestOnetimeTokenAuthenticator::class, 'hashOnetimeToken', 0],
+	] as [$class, $method, $position]) {
+		$parameter = new ReflectionMethod($class, $method)->getParameters()[$position];
+		Assert::count(1, $parameter->getAttributes(SensitiveParameter::class), "$method(\$" . $parameter->getName() . ')');
+	}
+});
+
+
 test('prihlaseni tokenem s klicem, do login_attempt jde HMAC tokenu', function () use ($em, $user, $validUntil) {
 	$tokens = keyed($em);
 	$authenticator = new TestOnetimeTokenAuthenticator($em, $tokens);

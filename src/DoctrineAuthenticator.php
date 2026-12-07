@@ -121,7 +121,7 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 
 	private ?Closure $absoluteExpirationCallback = null;
 
-	abstract protected function verifyCredentials(string $user, ?string $password = null, ?string $context = null, array $metadata = []): DoctrineAuthenticatorIdentity;
+	abstract protected function verifyCredentials(#[\SensitiveParameter] string $user, #[\SensitiveParameter] ?string $password = null, ?string $context = null, array $metadata = []): DoctrineAuthenticatorIdentity;
 
 	/**
 	 * @throws Exception
@@ -514,7 +514,7 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 		return isset($this->storageEntity) ? $this->storageEntity->getId() : null;
 	}
 
-	protected function findSession(string $token): ?StorageEntity
+	protected function findSession(#[\SensitiveParameter] string $token): ?StorageEntity
 	{
 		return $this->internalEm->getRepository(StorageEntity::class)
 			->createQueryBuilder('e')
@@ -531,7 +531,7 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 	 *
 	 * @return TIdentity
 	 */
-	final public function authenticate(string $username, ?string $password = null, ?string $context = null, array $metadata = []): IIdentity
+	final public function authenticate(#[\SensitiveParameter] string $username, #[\SensitiveParameter] ?string $password = null, ?string $context = null, array $metadata = []): IIdentity
 	{
 		// Bez hesla je $username jednorázový token - do login_attempt a auth logu jen jeho hash,
 		// surový token by z databáze šel použít k přihlášení (v onetime_token je jen hash)
@@ -558,7 +558,7 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 	 * How a one-time token is written to login_attempt and the auth log - OnetimeTokenAuthenticator
 	 * uses the hash of onetime_token.token, keyed when the project sets a key.
 	 */
-	protected function hashOnetimeToken(string $token): string
+	protected function hashOnetimeToken(#[\SensitiveParameter] string $token): string
 	{
 		return hash('sha256', $token);
 	}

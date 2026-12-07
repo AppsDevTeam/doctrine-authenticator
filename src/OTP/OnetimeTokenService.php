@@ -29,7 +29,7 @@ final class OnetimeTokenService
 	 * Tokens saved before the key was set keep working until they expire - findToken() looks a token
 	 * up by both hashes. Changing the key invalidates every token saved with the previous one.
 	 */
-	public function setHashKey(?string $hashKey): void
+	public function setHashKey(#[\SensitiveParameter] ?string $hashKey): void
 	{
 		if ($hashKey !== null && strlen($hashKey) < self::MIN_HASH_KEY_LENGTH) {
 			throw new InvalidArgumentException('The one-time token hash key must be at least ' . self::MIN_HASH_KEY_LENGTH . ' characters long.');
@@ -41,7 +41,7 @@ final class OnetimeTokenService
 	 * The value stored in onetime_token.token - also what the authenticator writes to login_attempt
 	 * and the auth log instead of the token, so the records stay correlatable.
 	 */
-	public function hashToken(string $token): string
+	public function hashToken(#[\SensitiveParameter] string $token): string
 	{
 		return $this->hashKey !== null
 			? hash_hmac('sha256', $token, $this->hashKey)
@@ -86,7 +86,7 @@ final class OnetimeTokenService
 		return $token;
 	}
 
-	public function findToken(OnetimeTokenType $type, string $token, ?string $identifier = null, bool $markAsUsed = true): ?OnetimeToken
+	public function findToken(OnetimeTokenType $type, #[\SensitiveParameter] string $token, ?string $identifier = null, bool $markAsUsed = true): ?OnetimeToken
 	{
 		$hashedTokens = [$this->hashToken($token)];
 		if ($this->hashKey !== null) {

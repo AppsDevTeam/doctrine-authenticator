@@ -426,12 +426,15 @@ combinations that its hash from a leaked database or backup is reversed by tryin
 Optional: set a key and tokens are stored as HMAC-SHA256 with it.
 
 ```neon
-services:
-	-
-		factory: ADT\DoctrineAuthenticator\OTP\OnetimeTokenService
+decorator:
+	ADT\DoctrineAuthenticator\OTP\OnetimeTokenService:
 		setup:
 			- setHashKey(%onetimeTokenHashKey%)
 ```
+
+The `decorator` section adds the call to the service the project already registers (e.g.
+`- ADT\DoctrineAuthenticator\OTP\OnetimeTokenService` under `services`), whatever its name; do not
+register a second one.
 
 - The key belongs with the other secrets (environment, SOPS), never in the database or the
   repository, and must be at least 32 characters (e.g. `openssl rand -hex 32`).
