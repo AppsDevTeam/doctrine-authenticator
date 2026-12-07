@@ -31,13 +31,15 @@ class SecurityUser extends \ADT\DoctrineAuthenticator\SecurityUser
 			}
 
 			// Atomicky: souběžné requesty se stejným tokenem projdou ověřením všechny, přihlášení dokončí
-			// jen ten, kterému se podaří token označit jako použitý
+			// jen ten, kterému se podaří token označit jako použitý. Token mezitím zneplatněný (použitím
+			// jiného tokenu příjemce) už nepřihlásí.
 			$usedAt = new \DateTimeImmutable();
 			$claimed = $em->createQueryBuilder()
 				->update(OnetimeToken::class, 'ot')
 				->set('ot.usedAt', ':usedAt')
 				->where('ot.id = :id')
 				->andWhere('ot.usedAt IS NULL')
+				->andWhere('ot.validUntil > :usedAt')
 				->setParameter('usedAt', $usedAt)
 				->setParameter('id', $onetimeToken->getId())
 				->getQuery()
@@ -49,6 +51,7 @@ class SecurityUser extends \ADT\DoctrineAuthenticator\SecurityUser
 			}
 
 			$onetimeToken->setUsedAt($usedAt);
+			new OnetimeTokenService($em)->invalidateOtherTokens($onetimeToken);
 		};
 	}
 }
