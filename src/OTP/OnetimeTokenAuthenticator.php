@@ -136,6 +136,38 @@ class OnetimeTokenAuthenticator extends DoctrineAuthenticator
 			&& (string) $onetimeToken->getObjectId() === (string) $identity->getId();
 	}
 
+	/**
+	 * Tokens owned by the identity and tokens sent to its contacts.
+	 */
+	protected function eraseOnetimeTokens(DoctrineAuthenticatorIdentity $identity, array $contacts): array
+	{
+		$identityClass = $this->resolveEntityClass($identity::class);
+
+		$qb = $this->em->createQueryBuilder()
+			->select('ot.id', 'ot.token', 'ot.objectClass', 'ot.identifier')
+			->from(OnetimeToken::class, 'ot')
+			->where('ot.objectId = :objectId')
+			->setParameter('objectId', $identity->getId());
+		if ($contacts) {
+			$qb->orWhere('ot.identifier IN (:contacts)')
+				->setParameter('contacts', array_values(array_unique([...$contacts, ...array_map('strtolower', $contacts)])));
+		}
+
+		$ids = [];
+		$loginNames = [];
+		foreach ($qb->getQuery()->getArrayResult() as $row) {
+			$sentToContact = $row['identifier'] !== null && array_filter($contacts, fn(string $contact) => OnetimeTokenService::isSameIdentifier($contact, $row['identifier']));
+			if (!$sentToContact && !$this->isObjectOf($row['objectClass'], $identityClass)) {
+				continue;
+			}
+			$ids[] = $row['id'];
+			$loginNames[] = 'token:' . $row['token'];
+		}
+		$this->deleteByIds(OnetimeToken::class, $ids);
+
+		return $loginNames;
+	}
+
 	/** @param TQuery $query */
 	protected function initQueryObject(IdentityQuery $query, UserTypeEnum $userType, ?string $context = null, array $metadata = []): void
 	{
