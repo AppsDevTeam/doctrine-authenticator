@@ -119,7 +119,7 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 	protected ?Closure $onFraudDetection = null;
 	private ?Closure $expirationCallback = null;
 
-	private ?string $absoluteExpiration = null;
+	private ?Closure $absoluteExpirationCallback = null;
 
 	abstract protected function verifyCredentials(string $user, ?string $password = null, ?string $context = null, array $metadata = []): DoctrineAuthenticatorIdentity;
 
@@ -143,12 +143,14 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 	}
 
 	/**
-	 * Nejdelší doba přihlášení od jeho vzniku bez ohledu na aktivitu (relativní DateTime řetězec, např.
-	 * '12 hours'); null = jen klouzavá expirace, kterou aktivita prodlužuje donekonečna.
+	 * Nejdelší doba přihlášení od jeho vzniku bez ohledu na aktivitu - Closure(identity): ?string vrací
+	 * relativní DateTime řetězec (např. '12 hours'), null = bez limitu, jen klouzavá expirace, kterou
+	 * aktivita prodlužuje donekonečna. Per identita jako setExpirationCallback() - administrátor může mít
+	 * kratší přihlášení než pokladna.
 	 */
-	public function setAbsoluteExpiration(?string $absoluteExpiration): void
+	public function setAbsoluteExpirationCallback(?Closure $callback): void
 	{
-		$this->absoluteExpiration = $absoluteExpiration;
+		$this->absoluteExpirationCallback = $callback;
 	}
 
 	public function setFraudDetection(bool $fraudDetection): void
@@ -336,10 +338,7 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 			return null;
 		}
 
-		if (
-			$storageEntity->getValidUntil() < new DateTime()
-			|| ($this->absoluteExpiration !== null && $storageEntity->getCreatedAt()->modify('+' . $this->absoluteExpiration) < new DateTimeImmutable())
-		) {
+		if ($storageEntity->getValidUntil() < new DateTime()) {
 			if (!headers_sent()) {
 				$this->cookieStorage->clearAuthentication(true);
 			}
@@ -394,11 +393,13 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 
 		// Deaktivovaný nebo anonymizovaný uživatel nesmí dál pracovat v session, kterou má z dřívějška
 		if (!$this->isIdentityActive($realIdentity)) {
-			if (!headers_sent()) {
-				$this->cookieStorage->clearAuthentication(true);
-			}
-			$storageEntity->setValidUntil(new DateTimeImmutable());
-			$this->internalEm->flush();
+			$this->endSession($storageEntity, 'identity is not active');
+			return null;
+		}
+
+		$absoluteExpiration = $this->absoluteExpirationCallback ? ($this->absoluteExpirationCallback)($realIdentity) : null;
+		if ($absoluteExpiration !== null && $storageEntity->getCreatedAt()->modify('+' . $absoluteExpiration) < new DateTimeImmutable()) {
+			$this->endSession($storageEntity, 'absolute expiration');
 			return null;
 		}
 		$realIdentity->setAuthToken($token);
@@ -522,7 +523,13 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 			->getOneOrNullResult();
 	}
 
-	/** @return TIdentity */
+	/**
+	 * Bez hesla se $username bere jako jednorázový token: do login_attempt a auth logu jde jen jeho hash
+	 * a úspěch se nezaznamenává (token není účet, který z adresy chodí - nesmí zvedat strop pro spray).
+	 * Autentizátor, který volá authenticate($email, null) s jiným významem, by v logu měl hash místo e-mailu.
+	 *
+	 * @return TIdentity
+	 */
 	final public function authenticate(string $username, ?string $password = null, ?string $context = null, array $metadata = []): IIdentity
 	{
 		// Bez hesla je $username jednorázový token - do login_attempt a auth logu jen jeho hash,
@@ -538,10 +545,36 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 			throw $e;
 		}
 
-		$this->recordSuccessfulLoginAttempt($attemptName);
+		if ($password !== null) {
+			$this->recordSuccessfulLoginAttempt($attemptName);
+		}
 
 		$user->setAuthMetadata($metadata);
 		return $user;
+	}
+
+	/**
+	 * Ukončí session z wakeupIdentity() - i v přehledu aktivních session (validUntil) - a zapíše proč
+	 */
+	private function endSession(StorageEntity $storageEntity, string $reason): void
+	{
+		if (!headers_sent()) {
+			$this->cookieStorage->clearAuthentication(true);
+		}
+
+		$storageEntity->setValidUntil(new DateTimeImmutable());
+		$connection = $this->internalEm->getConnection();
+		$connection->beginTransaction();
+		$this->internalEm->flush();
+		$this->dispatchAuthEvent(
+			self::TYPE_LOGOUT,
+			objectClass: $storageEntity->getObjectClass(),
+			objectId: $storageEntity->getObjectId(),
+			storageEntityId: $storageEntity->getId(),
+			context: $storageEntity->getContext(),
+			reason: $reason,
+		);
+		$connection->commit();
 	}
 
 	/**

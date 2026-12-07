@@ -51,7 +51,7 @@ test('do login_attempt se misto tokenu zapise jen jeho hash, text vyjimky token 
 	));
 	Assert::notContains($token, $stored);
 	Assert::notContains('NEPLATNY-TOKEN', $stored);
-	Assert::contains('token:' . hash('sha256', $token), $stored);
+	Assert::contains('token:' . hash('sha256', 'NEPLATNY-TOKEN'), $stored);
 });
 
 
@@ -93,7 +93,8 @@ test('token dokonci prihlaseni jen jednou, i kdyz ho overily dva soubezne reques
 function wakeup(string $dbFile, array $entityDirs, string $token, ?string $absolute = null): ?object
 {
 	$authenticator = new TestAuthenticator(TestAuthenticator::createEntityManagerOn($dbFile, $entityDirs, createSchema: false));
-	$authenticator->setAbsoluteExpiration($absolute);
+	$authenticator->setAuthLog(true);
+	$authenticator->setAbsoluteExpirationCallback(fn(TestUser $identity): ?string => $absolute);
 
 	return $authenticator->wakeupIdentity(new SimpleIdentity($token));
 }
@@ -112,8 +113,12 @@ test('deaktivovana identita prijde o session, kterou uz ma', function () use ($e
 		$em->flush();
 	}
 
-	// session je ukončená, ne jen dočasně odmítnutá
+	// session je ukončená, ne jen dočasně odmítnutá, a v auth logu je proč
 	Assert::null(wakeup($dbFile, $entityDirs, $token));
+	Assert::same(
+		['logout', 'identity is not active'],
+		array_values($em->getConnection()->fetchNumeric('SELECT type, reason FROM auth_log ORDER BY id DESC LIMIT 1')),
+	);
 });
 
 
@@ -125,4 +130,20 @@ test('absolutni limit ukonci session i pri aktivite', function () use ($em, $dbF
 	Assert::type(TestUser::class, wakeup($dbFile, $entityDirs, $token));
 	Assert::type(TestUser::class, wakeup($dbFile, $entityDirs, $token, '14 hours'));
 	Assert::null(wakeup($dbFile, $entityDirs, $token, '12 hours'));
+
+	// ukončená i v přehledu aktivních session
+	$validUntil = $em->getClassMetadata(StorageEntity::class)->getColumnName('validUntil');
+	Assert::true(new DateTimeImmutable($em->getConnection()->fetchOne("SELECT $validUntil FROM session WHERE token = ?", [hash('sha256', $token)]) ?: 'now') <= new DateTimeImmutable());
+});
+
+
+test('uspesne prihlaseni tokenem nezalozi radek znameho uctu v login_attempt', function () use ($em, $tokens, $user) {
+	$authenticator = new TestOnetimeTokenAuthenticator($em);
+	$authenticator->setLoginAttemptProtection(5);
+	$token = $tokens->saveToken(OnetimeTokenTypeEnum::LOGIN, new DateTimeImmutable('+1 hour'), $user, checkLimit: false);
+	$before = count($em->getRepository(LoginAttempt::class)->findAll());
+
+	$authenticator->authenticate($token);
+
+	Assert::count($before, $em->getRepository(LoginAttempt::class)->findAll());
 });
