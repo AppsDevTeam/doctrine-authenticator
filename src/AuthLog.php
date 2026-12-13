@@ -24,7 +24,8 @@ use Doctrine\ORM\Mapping\Table;
  *
  * Entita popisuje schéma pro migrace. Řádky se zapisují přes DBAL (viz
  * DoctrineAuthenticator::dispatchAuthEvent()), nikdy přes ORM, a neaktualizují se.
- * Tabulka roste, dokud ji někdo nemaže - retenci si řídí projekt.
+ * Tabulka roste, dokud ji někdo nemaže - retenci si řídí projekt
+ * (doctrine-authenticator:clear-auth-log z cronu, případně fancyadmin:purge-logs).
  */
 #[Entity]
 #[Table(name: "auth_log")]

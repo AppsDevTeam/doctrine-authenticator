@@ -389,7 +389,8 @@ with different retention and a different set of readers. Just make sure the
 project's logging policy says so - a document claiming audit records are
 unreachable from the application is not true of this table.
 
-The table grows until someone prunes it; retention is up to the project.
+The table grows until someone prunes it; retention is up to the project - see
+[Clearing old auth log records](#clearing-old-auth-log-records).
 
 ## Erasing an identity's data
 
@@ -453,6 +454,22 @@ Run it periodically (e.g. via cron) to keep the `session` table clean.
 
 A session that expires and is never used again is deleted without a `logout` event -
 the expiration is only recorded when the expired cookie comes back.
+
+## Clearing old auth log records
+
+The extension also registers a command that deletes auth log records created more
+than the given number of days ago (defaults to 180 days, i.e. six months):
+
+```bash
+# delete records older than 180 days (default)
+php bin/console doctrine-authenticator:clear-auth-log
+
+# delete records older than 13 months
+php bin/console doctrine-authenticator:clear-auth-log 395
+```
+
+Run it periodically (e.g. via cron) with the retention from the project's logging policy.
+A project that purges logs some other way (e.g. `fancyadmin:purge-logs`) does not need it.
 
 ## Upgrading
 

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ADT\DoctrineAuthenticator\DI;
 
+use ADT\DoctrineAuthenticator\Console\ClearAuthLogCommand;
 use ADT\DoctrineAuthenticator\Console\ClearExpiredSessionsCommand;
 use Nette\DI\CompilerExtension;
 
@@ -18,6 +19,10 @@ class DoctrineAuthenticatorExtension extends CompilerExtension
 
 		$builder->addDefinition($this->prefix('clearExpiredSessionsCommand'))
 			->setFactory(ClearExpiredSessionsCommand::class)
+			->setAutowired(false);
+
+		$builder->addDefinition($this->prefix('clearAuthLogCommand'))
+			->setFactory(ClearAuthLogCommand::class)
 			->setAutowired(false);
 	}
 }
