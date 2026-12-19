@@ -156,8 +156,8 @@ class OnetimeTokenAuthenticator extends DoctrineAuthenticator
 			->where('ot.objectId = :objectId')
 			->setParameter('objectId', $identity->getId());
 		if ($contacts) {
-			$qb->orWhere('ot.identifier IN (:contacts)')
-				->setParameter('contacts', array_values(array_unique([...$contacts, ...array_map('strtolower', $contacts)])));
+			$qb->orWhere('LOWER(ot.identifier) IN (:contacts)')
+				->setParameter('contacts', array_values(array_unique(array_map('mb_strtolower', $contacts))));
 		}
 
 		$ids = [];

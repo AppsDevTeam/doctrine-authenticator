@@ -77,6 +77,17 @@ test('po overeni kontaktu neplati ostatni kody poslane na stejny kontakt', funct
 });
 
 
+test('po overeni kontaktu neplati ani kody poslane na jinak napsana velka pismena', function () use ($em, $tokens, $validUntil) {
+	$prvni = $tokens->saveToken(OnetimeTokenTypeEnum::VERIFICATION, $validUntil, identifier: 'Petr@Example.com', length: 4, checkLimit: false);
+	$druhy = $tokens->saveToken(OnetimeTokenTypeEnum::VERIFICATION, $validUntil, identifier: 'petr@example.com', length: 4, checkLimit: false);
+
+	$authenticator = new TestOnetimeTokenAuthenticator($em, $tokens);
+	Assert::notNull($authenticator->verifyToken(OnetimeTokenTypeEnum::VERIFICATION, $druhy, 'petr@example.com'));
+
+	Assert::null($tokens->findToken(OnetimeTokenTypeEnum::VERIFICATION, $prvni, 'Petr@Example.com', markAsUsed: false));
+});
+
+
 test('overeni bez spotrebovani tokenu ostatni nezneplatni', function () use ($em, $tokens, $validUntil) {
 	$prvni = $tokens->saveToken(OnetimeTokenTypeEnum::VERIFICATION, $validUntil, identifier: '+420777000003', length: 4, checkLimit: false);
 	$druhy = $tokens->saveToken(OnetimeTokenTypeEnum::VERIFICATION, $validUntil, identifier: '+420777000003', length: 4, checkLimit: false);
@@ -135,6 +146,9 @@ function emWithAccentInsensitiveIdentifier(): EntityManagerInterface
 
 
 test('overeni kodu podobne vypadajiciho kontaktu nezneplatni kod obeti (kolace MySQL)', function () {
+	if (getenv('DOCTRINE_AUTHENTICATOR_TEST_PGSQL')) {
+		return; // vlastni kolace jde zalozit jen v SQLite
+	}
 	$em = emWithAccentInsensitiveIdentifier();
 	$tokens = invalidatingTokens($em);
 	$validUntil = new DateTimeImmutable('+1 hour');
@@ -159,6 +173,9 @@ test('overeni kodu podobne vypadajiciho kontaktu nezneplatni kod obeti (kolace M
 
 
 test('invalidatePrevious nezneplatni kod podobne vypadajiciho kontaktu (kolace MySQL)', function () {
+	if (getenv('DOCTRINE_AUTHENTICATOR_TEST_PGSQL')) {
+		return; // vlastni kolace jde zalozit jen v SQLite
+	}
 	$em = emWithAccentInsensitiveIdentifier();
 	$tokens = invalidatingTokens($em);
 	$validUntil = new DateTimeImmutable('+1 hour');

@@ -588,8 +588,8 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 	}
 
 	/**
-	 * Login names are matched by the column collation in SQL (on MySQL ignoring case and diacritics)
-	 * and then exactly here.
+	 * Login names are matched case-insensitively in SQL (LOWER(), on MySQL also by the column collation,
+	 * ignoring diacritics) and then exactly here, only ASCII case is ignored.
 	 *
 	 * @param list<string> $loginNames
 	 * @param bool $unownedOnly skips rows of an owner - those of the identity are found by its id, others stay
@@ -605,8 +605,8 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 		$qb = $this->em->createQueryBuilder()
 			->select('e.id', 'e.' . $field . ' AS loginName')
 			->from($entityClass, 'e')
-			->where('e.' . $field . ' IN (:loginNames)')
-			->setParameter('loginNames', array_values(array_unique([...$loginNames, ...array_keys($wanted)])));
+			->where('LOWER(e.' . $field . ') IN (:loginNames)')
+			->setParameter('loginNames', array_values(array_unique(array_map('mb_strtolower', $loginNames))));
 		if ($unownedOnly) {
 			$qb->andWhere('e.objectId IS NULL');
 		}
@@ -784,6 +784,7 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 	 */
 	public function getLoginThrottleStatus(string $username): LoginThrottleStatus
 	{
+		$username = LoginAttempt::normalizeUsername($username);
 		$ipAddress = $this->httpRequest->getRemoteAddress();
 
 		if ($this->maxLoginAttempts <= 0 || !$ipAddress) {
@@ -1036,6 +1037,7 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 		if ($this->maxLoginAttempts <= 0 || !$ipAddress) {
 			return;
 		}
+		$username = LoginAttempt::normalizeUsername($username);
 
 		$now = new DateTimeImmutable();
 

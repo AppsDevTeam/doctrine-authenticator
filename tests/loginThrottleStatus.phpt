@@ -239,3 +239,22 @@ test('vypnuta brzda nehlasi nic', function () {
 	Assert::null($status->remainingAttempts);
 	Assert::false($status->isBlocked());
 });
+
+
+test('jinak napsana velka pismena nedostanou vlastni rozpocet', function () {
+	// SQLite i PostgreSQL porovnavaji `=` s ohledem na velikost pismen; bez normalizace
+	// by kazda varianta "User@Example.com" mela vlastnich MAX_PAIR_ATTEMPTS pokusu.
+	$authenticator = authenticator();
+	$ip = '192.0.2.77';
+	$variants = ['User@example.com', 'USER@EXAMPLE.COM', 'user@Example.com', 'uSer@example.com', 'user@example.COM'];
+
+	foreach (array_slice($variants, 0, MAX_PAIR_ATTEMPTS) as $variant) {
+		expectRejectedNotThrottled($authenticator, $ip, $variant, 'limit jeste vycerpany neni');
+	}
+
+	Assert::true($authenticator->status($ip, ACCOUNT)->isBlocked());
+	Assert::exception(
+		fn() => $authenticator->attempt($ip, 'User@Example.Com', WRONG_PASSWORD),
+		TooManyLoginAttemptsException::class,
+	);
+});

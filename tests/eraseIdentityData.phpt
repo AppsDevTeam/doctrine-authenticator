@@ -116,6 +116,22 @@ test('smaze session, auth log, pokusy a tokeny identity, cizi zaznamy zustanou',
 });
 
 
+test('kontakt se najde i v zaznamech s jinak napsanymi velkymi pismeny', function () use ($entityDirs) {
+	// SQLite i PostgreSQL porovnavaji `=` a IN s ohledem na velikost pismen, MySQL kolace *_ci ne
+	[$em, $jan] = database($entityDirs);
+	$authenticator = authenticator($em);
+	Assert::exception(fn() => $authenticator->authenticate('Jan@Example.COM', 'spatne-heslo'), AuthenticationException::class);
+	new OnetimeTokenService($em)->saveToken(OnetimeTokenTypeEnum::VERIFICATION, new DateTimeImmutable('+1 hour'), identifier: 'JAN@example.com', length: 4, checkLimit: false);
+
+	authenticator($em)->eraseIdentityData($em->find(TestOtpUser::class, $jan->getId()), ['jan@example.com']);
+
+	$em->clear();
+	Assert::same([], $em->getRepository(LoginAttempt::class)->findAll());
+	Assert::same([], $em->getRepository(AuthLog::class)->findAll());
+	Assert::same([], $em->getRepository(OnetimeToken::class)->findAll());
+});
+
+
 test('v transakci projektu se pri chybe nic nesmaze', function () use ($entityDirs) {
 	[$em, $jan] = database($entityDirs);
 	activity($em, $jan, '+420777000001');
