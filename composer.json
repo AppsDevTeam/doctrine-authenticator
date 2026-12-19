@@ -21,7 +21,7 @@
 		"nette/http": "^3.0",
 		"nette/di": "^3.1",
 		"doctrine/orm": "^2.9|^3.0",
-		"adt/doctrine-components": "^3.3",
+		"adt/doctrine-components": "^3.3 || ^4.0",
 		"brick/phonenumber": "^0.7|^0.8",
 		"symfony/console": "^6.0|^7.0|^8.0"
 	},

@@ -63,6 +63,27 @@ test('kod vazany na kontakt neplati pro jiny kontakt', function () use ($validUn
 });
 
 
+test('kod vazany na kontakt plati i pro jinak napsana velka pismena', function () use ($validUntil) {
+	// SQLite i PostgreSQL porovnavaji `=` s ohledem na velikost pismen, MySQL kolace *_ci ne
+	[$tokens] = services();
+	$code = $tokens->saveToken(OnetimeTokenTypeEnum::VERIFICATION, $validUntil, identifier: 'User@Example.com', length: 4, checkLimit: false);
+
+	Assert::notNull($tokens->findToken(OnetimeTokenTypeEnum::VERIFICATION, $code, 'user@example.COM', markAsUsed: false));
+});
+
+
+test('limit kodu na kontakt pocita i jinak napsana velka pismena', function () use ($validUntil) {
+	[$tokens] = services();
+	$tokens->saveToken(OnetimeTokenTypeEnum::VERIFICATION, $validUntil, identifier: 'user@example.com', length: 4, checkLimit: false, maxPerIdentifier: 2);
+	$tokens->saveToken(OnetimeTokenTypeEnum::VERIFICATION, $validUntil, identifier: 'USER@example.com', length: 4, checkLimit: false, maxPerIdentifier: 2);
+
+	Assert::exception(
+		fn() => $tokens->saveToken(OnetimeTokenTypeEnum::VERIFICATION, $validUntil, identifier: 'User@Example.com', length: 4, checkLimit: false, maxPerIdentifier: 2),
+		TooManyTokenAttemptsException::class,
+	);
+});
+
+
 test('limit kodu na kontakt pocita i pouzite a jiny kontakt ma vlastni', function () use ($validUntil) {
 	[$tokens] = services();
 	for ($i = 0; $i < 3; $i++) {

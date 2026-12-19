@@ -395,7 +395,7 @@ The table grows until someone prunes it; retention is up to the project - see
 ## Erasing an identity's data
 
 Deleting or anonymizing an account (GDPR erasure) has to cover what the library keeps as well -
-sessions (IP, User-Agent), the auth log, `login_attempt` (the login name as typed, IP) and one-time
+sessions (IP, User-Agent), the auth log, `login_attempt` (the login name in lower case, IP) and one-time
 tokens (the contact they were sent to):
 
 ```php
@@ -415,8 +415,8 @@ $this->em->wrapInTransaction(function () use ($identity) {
   keeps them in its own audit trail via `$onAuthEvent`.
 - Contacts are every login name and address the identity used (e-mail, phone number, username).
   They are matched exactly, only ASCII case is ignored - records of a look-alike contact of
-  somebody else stay. Other case variants are found through a case-insensitive column collation
-  (MySQL default).
+  somebody else stay. Case variants are found on every database (`LOWER()`), not only through
+  a case-insensitive column collation.
 - A contact is not bound to a context (or to an identity): `login_attempt` rows, failed sign-ins
   in the auth log and tokens without an owner under the contact are deleted for every identity
   that shares it, e.g. the same e-mail in another context loses its pending codes sent there and
@@ -472,6 +472,25 @@ Run it periodically (e.g. via cron) with the retention from the project's loggin
 A project that purges logs some other way (e.g. `fancyadmin:purge-logs`) does not need it.
 
 ## Upgrading
+
+### Login names and identifiers ignore case on every database
+
+MySQL compares `login_attempt.username` and `onetime_token.identifier` by a case-insensitive
+column collation, PostgreSQL does not: there `User@example.com` had a throttling budget of its
+own next to `user@example.com`, a code sent to `user@example.com` did not sign in a user who
+typed a capital letter, and the limit per identifier did not count it.
+
+- `login_attempt.username` is stored with ASCII letters in lower case
+  (`LoginAttempt::normalizeUsername()`) and looked up the same way, so the `username` indexes
+  keep working on every database. On PostgreSQL, rows written before the upgrade in another
+  case are not counted any more - failed attempts age out of the window, a known-good address
+  is trusted again after the next sign-in.
+- One-time tokens compare `LOWER(identifier) = LOWER(:identifier)`; the exact check in PHP
+  (`isSameIdentifier()`, only ASCII case) stays.
+- `eraseIdentityData()` finds contacts in `auth_log`, `login_attempt` and `onetime_token`
+  with `LOWER()` as well.
+
+No migration needed.
 
 ### One-time tokens can be hashed with a secret key
 
@@ -606,3 +625,9 @@ Nette Tester over a throwaway SQLite file. A file rather than `:memory:` on
 purpose: the authenticator opens a second connection from the same parameters
 so a recorded attempt survives a rollback of the surrounding transaction, and
 every in-memory connection would be its own empty database.
+
+Against PostgreSQL (one database for all tests, so one job at a time):
+
+```bash
+DOCTRINE_AUTHENTICATOR_TEST_PGSQL=pdo-pgsql://postgres:x@127.0.0.1:5432/postgres vendor/bin/tester -j 1 -C tests
+```

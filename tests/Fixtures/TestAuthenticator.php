@@ -7,6 +7,7 @@ namespace ADT\DoctrineAuthenticator\Tests;
 use ADT\DoctrineAuthenticator\DoctrineAuthenticator;
 use ADT\DoctrineAuthenticator\DoctrineAuthenticatorIdentity;
 use Doctrine\DBAL\DriverManager;
+use Doctrine\DBAL\Tools\DsnParser;
 use Doctrine\ORM\EntityManager;
 use Doctrine\ORM\Configuration;
 use Doctrine\ORM\EntityManagerInterface;
@@ -90,13 +91,20 @@ final class TestAuthenticator extends DoctrineAuthenticator
 		// nepritahly dalsi zavislost.
 		$config->enableNativeLazyObjects(true);
 
-		$em = new EntityManager(
-			DriverManager::getConnection(['driver' => 'pdo_sqlite', 'path' => $dbFile], $config),
-			$config,
-		);
+		// DOCTRINE_AUTHENTICATOR_TEST_PGSQL=pdo-pgsql://... pusti testy proti PostgreSQL (tester -j 1,
+		// databaze je jedna pro vsechny testy); $dbFile se pak nepouzije
+		$pgsql = getenv('DOCTRINE_AUTHENTICATOR_TEST_PGSQL');
+		$params = $pgsql ? new DsnParser()->parse($pgsql) : ['driver' => 'pdo_sqlite', 'path' => $dbFile];
+
+		$em = new EntityManager(DriverManager::getConnection($params, $config), $config);
 
 		if ($createSchema) {
-			new SchemaTool($em)->createSchema($em->getMetadataFactory()->getAllMetadata());
+			$schemaTool = new SchemaTool($em);
+			$metadata = $em->getMetadataFactory()->getAllMetadata();
+			if ($pgsql) {
+				$schemaTool->dropSchema($metadata);
+			}
+			$schemaTool->createSchema($metadata);
 		}
 
 		return $em;

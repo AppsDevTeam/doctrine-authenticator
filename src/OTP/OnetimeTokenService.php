@@ -71,8 +71,8 @@ final class OnetimeTokenService
 	 *
 	 * $maxPerIdentifier limits tokens sent to one identifier (e-mail, phone) within the check timeframe,
 	 * used ones included: it protects the recipient from flooding and an SMS gateway from costs, which
-	 * come with sending, not with using. The identifier is compared by the column collation, so
-	 * a differently written address does not get a budget of its own.
+	 * come with sending, not with using. The identifier is compared case-insensitively (on MySQL also
+	 * by the column collation), so a differently written address does not get a budget of its own.
 	 *
 	 * $invalidatePrevious invalidates the unused tokens of the same type sent to the same identifier or
 	 * owned by the same entity, so only the newest one is valid. With a short code every token that is
@@ -130,7 +130,7 @@ final class OnetimeTokenService
 			->setParameter('now', $now);
 
 		if ($identifier !== null) {
-			$qb->andWhere('(ot.identifier = :identifier OR ot.identifier IS NULL)')
+			$qb->andWhere('(LOWER(ot.identifier) = LOWER(:identifier) OR ot.identifier IS NULL)')
 				->setParameter('identifier', $identifier);
 		} else {
 			$qb->andWhere('ot.identifier IS NULL');
@@ -139,7 +139,8 @@ final class OnetimeTokenService
 		/** @var OnetimeToken|null $onetimeToken */
 		$onetimeToken = $qb->getQuery()->getOneOrNullResult();
 
-		// The query compares by the column collation, which on MySQL ignores diacritics and case - a token
+		// The query ignores case (LOWER(), on PostgreSQL `=` alone would not) and on MySQL also diacritics
+		// by the column collation - a token
 		// sent to "gmáil.com" would then prove "gmail.com". A token bound to an identifier is valid only
 		// for the same one; only ASCII case is ignored (e-mail domains, a user typing capitals).
 		if ($onetimeToken && $identifier !== null && $onetimeToken->getIdentifier() !== null
@@ -181,8 +182,8 @@ final class OnetimeTokenService
 	 * only unused ones. A token with neither an identifier nor an owner is left alone - nothing ties
 	 * it to the others.
 	 *
-	 * Candidates are selected in SQL, which compares the identifier by the column collation (on MySQL
-	 * ignoring diacritics and case), and only those sent to the same identifier (isSameIdentifier())
+	 * Candidates are selected in SQL, which compares the identifier ignoring case (on MySQL also
+	 * diacritics by the column collation), and only those sent to the same identifier (isSameIdentifier())
 	 * are invalidated - a code proved for "gmáil.com" must not invalidate the pending code of "gmail.com".
 	 */
 	private function invalidateTokens(string $type, ?string $identifier, ?string $objectClass, ?int $objectId, ?int $exceptId = null): void
@@ -204,7 +205,7 @@ final class OnetimeTokenService
 
 		$sameRecipient = [];
 		if ($identifier !== null) {
-			$sameRecipient[] = 'ot.identifier = :identifier';
+			$sameRecipient[] = 'LOWER(ot.identifier) = LOWER(:identifier)';
 			$qb->setParameter('identifier', $identifier);
 		}
 		if ($owner) {
@@ -256,7 +257,7 @@ final class OnetimeTokenService
 		$count = $this->em->createQueryBuilder()
 			->select('COUNT(ot.id)')
 			->from(OnetimeToken::class, 'ot')
-			->where('ot.identifier = :identifier')
+			->where('LOWER(ot.identifier) = LOWER(:identifier)')
 			->andWhere('ot.createdAt > :createdAfter')
 			->setParameter('identifier', $identifier)
 			->setParameter('createdAfter', new DateTimeImmutable(self::CHECK_TIMEFRAME))

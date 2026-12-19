@@ -57,9 +57,8 @@ class LoginAttempt
 		$this->successful = $successful;
 		$this->createdAt = new DateTimeImmutable();
 
-		// An attacker controls the username, so never let its length break the insert.
 		if ($username !== null) {
-			$this->username = mb_substr($username, 0, self::USERNAME_MAX_LENGTH);
+			$this->username = self::normalizeUsername($username);
 		}
 
 		if ($exception !== null) {
@@ -68,6 +67,19 @@ class LoginAttempt
 				? mb_substr($exception->getMessage(), 0, self::EXCEPTION_MESSAGE_MAX_LENGTH)
 				: null;
 		}
+	}
+
+	/**
+	 * The form username is stored and looked up in: case-insensitive on every database (on PostgreSQL
+	 * `=` is case-sensitive, a capital letter would get a budget of its own) and still indexed.
+	 * Only ASCII case is folded, like OnetimeTokenService::isSameIdentifier().
+	 *
+	 * @internal
+	 */
+	public static function normalizeUsername(string $username): string
+	{
+		// An attacker controls the username, so never let its length break the insert.
+		return mb_substr(strtolower($username), 0, self::USERNAME_MAX_LENGTH);
 	}
 
 	public function getId(): ?int
