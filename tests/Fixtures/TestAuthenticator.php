@@ -51,18 +51,18 @@ final class TestAuthenticator extends DoctrineAuthenticator
 		$this->httpRequestProperty->setValue($this, self::request($ipAddress));
 	}
 
-	public function attempt(string $ipAddress, string $username, string $password): DoctrineAuthenticatorIdentity
+	public function attempt(string $ipAddress, string $username, string $password, array $metadata = []): DoctrineAuthenticatorIdentity
 	{
 		$this->setRemoteAddress($ipAddress);
 
-		return $this->authenticate($username, $password);
+		return $this->authenticate($username, $password, null, $metadata);
 	}
 
-	public function status(string $ipAddress, string $username): \ADT\DoctrineAuthenticator\LoginThrottleStatus
+	public function status(string $ipAddress, string $username, array $metadata = []): \ADT\DoctrineAuthenticator\LoginThrottleStatus
 	{
 		$this->setRemoteAddress($ipAddress);
 
-		return $this->getLoginThrottleStatus($username);
+		return $this->getLoginThrottleStatus($username, $metadata);
 	}
 
 	protected function verifyCredentials(string $user, ?string $password = null, ?string $context = null, array $metadata = []): DoctrineAuthenticatorIdentity

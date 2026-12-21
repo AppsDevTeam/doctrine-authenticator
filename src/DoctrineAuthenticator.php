@@ -48,6 +48,8 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 	public const TYPE_LOGOUT = 'logout';
 	public const TYPE_FRAUD_DETECTED = 'fraud_detected';
 	public const TYPE_INVALID_TOKEN = 'invalid_token';
+	public const TYPE_ACCOUNT_LOCKED = 'account_locked';
+	public const TYPE_ACCOUNT_UNLOCKED = 'account_unlocked';
 
 	/** delky ovlada utocnik - zkracuje se pred vyvolanim udalosti */
 	public const IDENTITY_MAX_LENGTH = 255;
@@ -78,7 +80,7 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 	 *       setup:
 	 *           - '$onAuthEvent[]' = [@nejakySubscriber, authEvent]
 	 *
-	 * Jeden event pro vsechny typy, ne pole per typ: vsech sest udalosti
+	 * Jeden event pro vsechny typy, ne pole per typ: vsech osm udalosti
 	 * (TYPE_*) nese TENTYZ tvar dat, takze samostatne eventy by mely shodnou
 	 * signaturu. Navic by kolidovaly s existujicimi $onInvalidToken
 	 * a $onFraudDetection, ktere znamenaji neco jineho - jsou to zasahy do
@@ -101,12 +103,31 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 	 */
 	public array $onAuthEvent = [];
 
+	/**
+	 * A counted failed sign-in has just made the account-wide counter (all IPs,
+	 * $maxAccountAttempts) reach its limit - once per lock, not for every attempt refused
+	 * after it. Meant for telling the account owner (someone is guessing their password,
+	 * how to get back in). Not fired by the (IP, account) counter, which only stops the
+	 * guessing address, nor by the spray counter.
+	 *
+	 * $status is the account-wide counter alone, independent of the address the attempt
+	 * came from - blockedUntil is when the account opens again by itself.
+	 *
+	 * @var array<callable(string $username, LoginThrottleStatus $status, ?string $context): void>
+	 */
+	public array $onAccountLocked = [];
+
 	/** Cesta k MaxMind GeoLite2/GeoIP2 Country .mmdb (country fraud detection) */
 	private ?string $geoIpDbPath = null;
 	private ?object $geoIpReader = null;
 
 	/** Login name from the current authenticate() call, for the subsequent sleepIdentity() */
 	private ?string $authLogIdentity = null;
+
+	/** Closure(array $metadata): ?string - the trusted device identifier from authenticate() metadata */
+	private ?Closure $trustedDeviceResolver = null;
+	/** Hash of the device resolved in the current authenticate() call, for the throttling of the same request */
+	private ?string $authDevice = null;
 
 	/** Failed attempts allowed for one (IP, account) pair within the window */
 	private int $maxLoginAttempts = 0;
@@ -240,10 +261,11 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 	 *                                          whitelisted by hand.
 	 *
 	 * The account-wide counter is what makes a targeted lockout DoS possible, so it is
-	 * deliberately blunted: it never applies to an address that has successfully signed
-	 * that account in within $trustedIpPeriod, and the (IP, account) budget for such
-	 * a pair is multiplied by $trustedIpMultiplier. A legitimate user on a machine they
-	 * have used before therefore keeps getting in while an attacker elsewhere is stopped.
+	 * deliberately blunted: it never applies to an address - or a trusted device, see
+	 * setTrustedDeviceResolver() - that has successfully signed that account in within
+	 * $trustedIpPeriod, and the (IP, account) budget for such a pair is multiplied by
+	 * $trustedIpMultiplier. A legitimate user on a machine they have used before therefore
+	 * keeps getting in while an attacker elsewhere is stopped.
 	 * Nothing here locks an account persistently - every counter is a sliding window.
 	 *
 	 * @param int $maxAttempts failed attempts per (IP, account); 0 disables throttling entirely
@@ -267,6 +289,36 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 		$this->maxSprayedAccounts = $maxSprayedAccounts ?? 0;
 		$this->trustedIpMultiplier = max(1, $trustedIpMultiplier);
 		$this->trustedIpPeriod = $trustedIpPeriod;
+	}
+
+	/**
+	 * Known-good devices next to known-good addresses: a device on mobile data changes its IP
+	 * all the time, so the address alone never becomes trusted for it. The resolver gets the
+	 * $metadata passed to authenticate() and returns the device identifier, or null when the
+	 * sign-in does not come from a device it knows; a successful sign-in then marks
+	 * (device, account) known-good the same way as (IP, account).
+	 *
+	 * The identifier must be a long random secret the device keeps (like a remember-me token),
+	 * never a serial number or anything else guessable: claiming a trusted device skips the
+	 * account-wide counter, from any address. Only its SHA-256 is stored.
+	 *
+	 * @param (Closure(array $metadata): ?string)|null $resolver null turns trusted devices off (default)
+	 */
+	public function setTrustedDeviceResolver(?Closure $resolver): void
+	{
+		$this->trustedDeviceResolver = $resolver;
+	}
+
+	/** Hash of the trusted device identifier in the metadata, null without one. */
+	private function resolveTrustedDevice(array $metadata): ?string
+	{
+		if ($this->trustedDeviceResolver === null) {
+			return null;
+		}
+
+		$deviceId = ($this->trustedDeviceResolver)($metadata);
+
+		return $deviceId !== null && $deviceId !== '' ? LoginAttempt::hashDevice($deviceId) : null;
 	}
 
 	/**
@@ -671,6 +723,7 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 		$attemptName = $password === null ? 'token:' . $this->hashOnetimeToken($username) : $username;
 
 		$this->authLogIdentity = $attemptName;
+		$this->authDevice = $this->resolveTrustedDevice($metadata);
 		try {
 			$this->checkLoginAttempts($attemptName);
 			$user = $this->verifyCredentials($username, $password, $context, $metadata);
@@ -781,13 +834,61 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 	 * Remaining attempts are the minimum over the counters, the unblock time their maximum -
 	 * a sign-in is refused while any counter is over its limit, so the user is let back in only
 	 * by the one that expires last.
+	 *
+	 * The trusted device comes from $metadata (as passed to authenticate()); without it, from
+	 * the last authenticate() call of this request, so a status read after a failed sign-in
+	 * matches what that sign-in was judged by.
 	 */
-	public function getLoginThrottleStatus(string $username): LoginThrottleStatus
+	public function getLoginThrottleStatus(string $username, array $metadata = []): LoginThrottleStatus
+	{
+		$ipAddress = $this->httpRequest->getRemoteAddress();
+		if (!$ipAddress) {
+			return new LoginThrottleStatus(null, false, null);
+		}
+
+		return $this->evaluateLoginThrottle(
+			$username,
+			$ipAddress,
+			$metadata ? $this->resolveTrustedDevice($metadata) : $this->authDevice,
+		);
+	}
+
+	/**
+	 * Is the account-wide counter (all IPs) over its limit right now? Independent of the
+	 * address and device asking - for an administration showing locked accounts, where
+	 * the administrator's own address must not make an account look open.
+	 */
+	public function isAccountLocked(string $username): bool
+	{
+		return $this->evaluateLoginThrottle($username, null, null)->isBlocked();
+	}
+
+	/**
+	 * Unlocks the account before its window runs out: deletes its counted failed attempts from
+	 * every address. Known-good markers stay, attempts refused by the throttling stay for the
+	 * record. For an administrator, and after a password reset by e-mail - receiving the link
+	 * proves the mailbox, which is what the lock was waiting for.
+	 */
+	public function unlockAccount(string $username): void
+	{
+		$connection = $this->internalEm->getConnection();
+		$connection->beginTransaction();
+		$this->failedAttemptsQb(null, LoginAttempt::normalizeUsername($username), null)
+			->delete()
+			->getQuery()
+			->execute();
+		$this->dispatchAuthEvent(self::TYPE_ACCOUNT_UNLOCKED, identity: $username);
+		$connection->commit();
+	}
+
+	/**
+	 * @param string|null $ipAddress null = only the account-wide counter, as nobody in particular
+	 */
+	private function evaluateLoginThrottle(string $username, ?string $ipAddress, ?string $device): LoginThrottleStatus
 	{
 		$username = LoginAttempt::normalizeUsername($username);
-		$ipAddress = $this->httpRequest->getRemoteAddress();
 
-		if ($this->maxLoginAttempts <= 0 || !$ipAddress) {
+		if ($this->maxLoginAttempts <= 0) {
 			return new LoginThrottleStatus(null, false, null);
 		}
 
@@ -797,7 +898,7 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 		// from them would then differ between calls too.
 		$since = $now->modify($this->loginAttemptTimeout);
 
-		$trusted = $this->isTrustedForAccount($ipAddress, $username);
+		$trusted = $ipAddress !== null && $this->isTrustedForAccount($ipAddress, $username, $device);
 
 		$remaining = null;
 		$blocked = false;
@@ -835,15 +936,17 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 			}
 		};
 
-		$evaluate(
-			$this->countFailedAttempts($since, $username, $ipAddress),
-			$trusted ? $this->maxLoginAttempts * $this->trustedIpMultiplier : $this->maxLoginAttempts,
-			fn (int $offset) => $this->failedAttemptAt($since, $offset, $username, $ipAddress),
-		);
+		if ($ipAddress !== null) {
+			$evaluate(
+				$this->countFailedAttempts($since, $username, $ipAddress),
+				$trusted ? $this->maxLoginAttempts * $this->trustedIpMultiplier : $this->maxLoginAttempts,
+				fn (int $offset) => $this->failedAttemptAt($since, $offset, $username, $ipAddress),
+			);
+		}
 
 		// IP-independent, so an attacker rotating source addresses does not get a fresh
-		// budget against the same account. Skipped for a known-good address, otherwise
-		// an attacker could lock the rightful owner out of their own machine.
+		// budget against the same account. Skipped for a known-good address or device,
+		// otherwise an attacker could lock the rightful owner out of their own machine.
 		if (!$trusted) {
 			$evaluate(
 				$this->countFailedAttempts($since, $username),
@@ -860,7 +963,7 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 		//
 		// It only joins in once it actually blocks: its counter is distinct accounts, not
 		// attempts against this one, so a partial count would report a meaningless remainder.
-		if ($this->maxSprayedAccounts > 0) {
+		if ($this->maxSprayedAccounts > 0 && $ipAddress !== null) {
 			$sprayed = $this->countSprayedAccounts($since, $ipAddress);
 
 			if ($sprayed >= $this->maxSprayedAccounts) {
@@ -903,17 +1006,19 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 	 * be counted here - otherwise every blocked attempt would move the sliding window
 	 * and keep the account locked out for as long as the requests keep coming.
 	 */
-	private function failedAttemptsQb(DateTimeImmutable $since, string $username, ?string $ipAddress): QueryBuilder
+	private function failedAttemptsQb(?DateTimeImmutable $since, string $username, ?string $ipAddress): QueryBuilder
 	{
 		$qb = $this->internalEm->createQueryBuilder()
 			->from(LoginAttempt::class, 'la')
 			->where('la.username = :username')
 			->andWhere('la.successful = false')
-			->andWhere('la.createdAt > :createdAfter')
 			->andWhere('(la.exception IS NULL OR la.exception != :throttledException)')
 			->setParameter('username', $username)
-			->setParameter('createdAfter', $since)
 			->setParameter('throttledException', TooManyLoginAttemptsException::class);
+
+		if ($since !== null) {
+			$qb->andWhere('la.createdAt > :createdAfter')->setParameter('createdAfter', $since);
+		}
 
 		if ($ipAddress !== null) {
 			$qb->andWhere('la.ipAddress = :ipAddress')->setParameter('ipAddress', $ipAddress);
@@ -981,18 +1086,29 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 			->getSingleScalarResult();
 	}
 
-	/** Has this address successfully signed this account in recently? */
-	private function isTrustedForAccount(string $ipAddress, string $username): bool
+	/**
+	 * Has this address or this device successfully signed this account in recently?
+	 *
+	 * Two queries rather than one with OR, so each is served by its own index and a sign-in
+	 * without a device costs the same single query as before devices existed.
+	 */
+	private function isTrustedForAccount(string $ipAddress, string $username, ?string $device): bool
+	{
+		return $this->hasKnownGoodMarker($username, 'ipAddress', $ipAddress)
+			|| ($device !== null && $this->hasKnownGoodMarker($username, 'device', $device));
+	}
+
+	private function hasKnownGoodMarker(string $username, string $field, string $value): bool
 	{
 		$count = $this->internalEm->createQueryBuilder()
 			->select('COUNT(la.id)')
 			->from(LoginAttempt::class, 'la')
-			->where('la.ipAddress = :ipAddress')
-			->andWhere('la.username = :username')
+			->where('la.username = :username')
+			->andWhere('la.' . $field . ' = :value')
 			->andWhere('la.successful = true')
 			->andWhere('la.createdAt > :createdAfter')
-			->setParameter('ipAddress', $ipAddress)
 			->setParameter('username', $username)
+			->setParameter('value', $value)
 			->setParameter('createdAfter', new DateTimeImmutable($this->trustedIpPeriod))
 			->getQuery()
 			->getSingleScalarResult();
@@ -1007,10 +1123,12 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 		// LoginAttempt zustava vazany na throttling; auditni zaznam vznika vzdy
 		$connection = $this->internalEm->getConnection();
 		$connection->beginTransaction();
+		$counted = false;
 		if ($this->maxLoginAttempts > 0 && $ipAddress) {
 			$loginAttempt = new LoginAttempt($ipAddress, $username, $exception);
 			$this->internalEm->persist($loginAttempt);
 			$this->internalEm->flush();
+			$counted = !$exception instanceof TooManyLoginAttemptsException;
 		}
 		$this->dispatchAuthEvent(
 			$exception instanceof TooManyLoginAttemptsException ? self::TYPE_LOGIN_BLOCKED : self::TYPE_LOGIN_FAILED,
@@ -1018,17 +1136,46 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 			context: $context,
 			reason: get_class($exception),
 		);
+		$lockStatus = $counted ? $this->detectAccountLock($username) : null;
+		if ($lockStatus) {
+			$this->dispatchAuthEvent(self::TYPE_ACCOUNT_LOCKED, identity: $username, context: $context);
+		}
 		$connection->commit();
+
+		// After the commit - a listener sending an e-mail must not hold the transaction open
+		if ($lockStatus) {
+			Arrays::invoke($this->onAccountLocked, $username, $lockStatus, $context);
+		}
+	}
+
+	/**
+	 * The account-wide status when the attempt just recorded is the one that made the counter
+	 * reach its limit, otherwise null. Equality rather than "over the limit": the attempts after
+	 * it are refused and not counted - or, from a known-good address or device that may go on,
+	 * counted past the limit - and none of them is a new lock.
+	 */
+	private function detectAccountLock(string $username): ?LoginThrottleStatus
+	{
+		if ($this->maxAccountLoginAttempts <= 0 || !$this->onAccountLocked && !$this->onAuthEvent && !$this->authLog) {
+			return null;
+		}
+
+		$since = new DateTimeImmutable($this->loginAttemptTimeout);
+		if ($this->countFailedAttempts($since, LoginAttempt::normalizeUsername($username)) !== $this->maxAccountLoginAttempts) {
+			return null;
+		}
+
+		return $this->evaluateLoginThrottle($username, null, null);
 	}
 
 	/**
 	 * Proving knowledge of the password clears that account's failed attempts - the
 	 * window must not carry a few typos over into the next sign-in - and marks the
-	 * pair (IP, account) as known-good.
+	 * pair (IP, account), and with a trusted device also (device, account), as known-good.
 	 *
-	 * The marker is refreshed in place rather than appended, so a pair costs one row
-	 * no matter how often it signs in; markers older than the trusted period are
-	 * dropped on the way, which keeps the table from growing with addresses the
+	 * The marker is refreshed in place rather than appended, so a combination (IP, account,
+	 * device) costs one row no matter how often it signs in; markers older than the trusted
+	 * period are dropped on the way, which keeps the table from growing with addresses the
 	 * account no longer uses.
 	 */
 	private function recordSuccessfulLoginAttempt(string $username): void
@@ -1050,7 +1197,7 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 			->getQuery()
 			->execute();
 
-		$refreshed = $this->internalEm->createQueryBuilder()
+		$refresh = $this->internalEm->createQueryBuilder()
 			->update(LoginAttempt::class, 'la')
 			->set('la.createdAt', ':now')
 			->where('la.username = :username')
@@ -1058,12 +1205,15 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 			->andWhere('la.successful = true')
 			->setParameter('now', $now)
 			->setParameter('username', $username)
-			->setParameter('ipAddress', $ipAddress)
-			->getQuery()
-			->execute();
+			->setParameter('ipAddress', $ipAddress);
+		if ($this->authDevice !== null) {
+			$refresh->andWhere('la.device = :device')->setParameter('device', $this->authDevice);
+		} else {
+			$refresh->andWhere('la.device IS NULL');
+		}
 
-		if (!$refreshed) {
-			$this->internalEm->persist(new LoginAttempt($ipAddress, $username, successful: true));
+		if (!$refresh->getQuery()->execute()) {
+			$this->internalEm->persist(new LoginAttempt($ipAddress, $username, successful: true, device: $this->authDevice));
 			$this->internalEm->flush();
 		}
 	}
