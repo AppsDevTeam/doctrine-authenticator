@@ -36,6 +36,9 @@ final class TestAuthenticator extends DoctrineAuthenticator
 	/** Heslo, ktere jako jedine projde; cokoliv jineho je neuspesny pokus. */
 	public const string PASSWORD = 'correct-horse';
 
+	/** Zavola se pri overovani hesla: pokus uz prosel brzdou, ale zapsany jeste neni. */
+	public ?\Closure $onVerify = null;
+
 	private ReflectionProperty $httpRequestProperty;
 
 	public function __construct(EntityManagerInterface $em)
@@ -51,22 +54,27 @@ final class TestAuthenticator extends DoctrineAuthenticator
 		$this->httpRequestProperty->setValue($this, self::request($ipAddress));
 	}
 
-	public function attempt(string $ipAddress, string $username, string $password): DoctrineAuthenticatorIdentity
+	public function attempt(string $ipAddress, string $username, string $password, array $metadata = []): DoctrineAuthenticatorIdentity
 	{
 		$this->setRemoteAddress($ipAddress);
 
-		return $this->authenticate($username, $password);
+		return $this->authenticate($username, $password, null, $metadata);
 	}
 
-	public function status(string $ipAddress, string $username): \ADT\DoctrineAuthenticator\LoginThrottleStatus
+	public function status(string $ipAddress, string $username, array $metadata = []): \ADT\DoctrineAuthenticator\LoginThrottleStatus
 	{
 		$this->setRemoteAddress($ipAddress);
 
-		return $this->getLoginThrottleStatus($username);
+		return $this->getLoginThrottleStatus($username, $metadata);
 	}
 
 	protected function verifyCredentials(string $user, ?string $password = null, ?string $context = null, array $metadata = []): DoctrineAuthenticatorIdentity
 	{
+		if ($onVerify = $this->onVerify) {
+			$this->onVerify = null;
+			$onVerify();
+		}
+
 		if ($password !== self::PASSWORD) {
 			throw new AuthenticationException('Wrong password for ' . $user);
 		}

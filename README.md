@@ -274,7 +274,10 @@ setup:
 
 Upgrading an existing installation needs a migration - `login_attempt` gained
 a `successful` column (default `0`, every existing row is a failure) and two
-indexes on `username`.
+indexes on `username`, later a nullable `device` column and an index
+(`username`, `device`, `createdAt`) for [trusted devices](#trusted-devices), and
+a nullable unique `lockKey` column for the
+[lock notification](#account-lock-notification-and-unlock).
 
 Failed sign-ins are counted in `login_attempt` over a sliding window. Three
 independent counters, because no single key covers both threat models:
@@ -319,10 +322,147 @@ into the next sign-in.
 The marker row is refreshed in place, so a pair costs one row however often
 it signs in, and markers past `$trustedIpPeriod` are dropped on the way.
 
+A device on mobile data changes its address all the time and never gets here -
+see [Trusted devices](#trusted-devices).
+
 Rejected attempts are recorded too (for the audit trail) but never counted -
 otherwise each blocked request would move the window and keep the account
 locked out for as long as the requests keep coming. Blocked attempts surface
 in the auth log as `login_blocked`.
+
+### Trusted devices
+
+```php
+$authenticator->setTrustedDeviceResolver(
+	fn(array $metadata): ?string => $metadata['deviceId'] ?? null,
+);
+
+$this->securityUser->login($email, $password, null, ['deviceId' => $deviceId]); // context, metadata of authenticate()
+```
+
+The resolver gets the `$metadata` passed to `authenticate()` and returns an
+identifier of the device, or `null` when the sign-in does not come from one it
+knows (default: no resolver, nothing changes). A successful sign-in then marks
+(device, account) known-good next to (IP, account), and either of them relaxes
+the counters the same way: the account-wide counter does not apply and the
+(IP, account) budget is multiplied. A phone that signed in yesterday on Wi-Fi
+keeps getting in today on mobile data, from an address it has never used.
+
+The identifier **must be a secret**: a long random value the device generates
+once and keeps (in the app's secure storage, a long-lived `HttpOnly` cookie),
+like a remember-me token. Never a serial number, IMEI, hardware or advertising
+id, User-Agent or anything else that can be guessed or read off the device by
+somebody else. Claiming a trusted device skips the account-wide counter from
+*any* address - with a guessable identifier an attacker claims it, rotates
+addresses and gets the multiplied (IP, account) budget on each of them, which
+is exactly the distributed guessing the account-wide counter is there to stop.
+Treat a device identifier that may have leaked like a leaked token: issue a new
+one.
+
+Only `hash('sha256', $deviceId)` is stored (`login_attempt.device`), never the
+identifier itself: `authenticate()` drops it from the `$metadata` before they are
+saved with the session and written to the auth log. It is found by its value, so
+pass it in `$metadata` exactly as the resolver returns it - a resolver that
+derives the identifier (decodes, joins, trims) leaves the original value in the
+stored metadata. For the same reason `clearIdentity($objectId, $metadata)` cannot
+look a session up by it. A plain hash is enough only because the identifier is long
+and random; a guessable one would be reversed from a leaked database by trying
+them all.
+
+One marker row per (IP, account, device), refreshed in place like the
+address markers. Failed attempts are counted the same as before - an unknown
+device, or none, counts into every counter.
+
+`getLoginThrottleStatus($username, $metadata)` resolves the device from
+`$metadata`; without it, it uses the device of the last `authenticate()` call
+in this request, so the status read after a failed sign-in is what that
+sign-in was judged by.
+
+### Account lock: notification and unlock
+
+When the account-wide counter is exhausted, the account is *locked* - nobody
+gets in except from a known-good address or device. Three things around it:
+
+```php
+$authenticator->onAccountLocked[] = function (string $username, LoginThrottleStatus $status, ?string $context) {
+	// e-mail the owner: someone is guessing your password; sign in from your
+	// own device, or reset the password to unlock now
+};
+
+$authenticator->isAccountLocked($email);  // bool - for an admin list of accounts
+$authenticator->unlockAccount($email);    // "Unlock" button, and after a password reset
+```
+
+- `$onAccountLocked` fires on the counted failed attempt that exhausts
+  `$maxAccountAttempts`, after the transaction recording it commits - exactly
+  once, also when several attempts reach the limit at the same moment. Attempts
+  refused afterwards are not counted and do not fire it again. After
+  a successful sign-in or `unlockAccount()` the next lock fires again; without
+  them at most once per window, so an attacker who keeps the account at its
+  limit does not flood the owner with e-mails. It never fires for the
+  (IP, account) counter - that only stops the guessing address, the owner
+  elsewhere is not affected - nor for the spray counter. `$status` is the
+  account-wide counter alone: `blockedUntil` is when the account opens again by
+  itself. The auth log records it as `account_locked`.
+- `$username` is whatever was typed into the form: the account may not exist, so
+  look it up before sending anything, and for a sign-in by a one-time token it is
+  `token:<hash>`. An exception thrown by a listener replaces the one about the
+  wrong password - send e-mails through a queue.
+- `isAccountLocked()` reads the account-wide counter alone, independent of the
+  address and device of whoever asks - an administrator signed in from the
+  owner's office must not see a locked account as open.
+- `unlockAccount()` deletes the account's counted failed attempts from every
+  address; known-good markers stay, and so do attempts refused by the
+  throttling (they were never counted). Recorded as `account_unlocked`. Call it
+  from the administration, and after a password reset by e-mail: following the
+  link proves the mailbox, which is what the lock is waiting for. A successful
+  sign-in clears the failed attempts as before.
+
+### Targeted lockout
+
+The account-wide counter is what lets anybody who knows an e-mail address keep
+its owner out, by failing on purpose from rotating addresses. The design keeps
+the owner in:
+
+1. **Known-good address or device** - the account-wide counter does not apply
+   to them at all, so the owner on their usual computer, or their phone on any
+   network, signs in normally while the account is locked for everybody else.
+   The attacker cannot get that trust without signing in, and cannot claim a
+   device without its secret identifier.
+2. **Password reset unlocks** - an owner on a new device resets the password by
+   e-mail, the project calls `unlockAccount()` and the owner signs in. The
+   attacker can lock the account again, but the sign-in that follows marks the
+   owner's address and device known-good, so from then on it does not reach
+   them.
+3. **Nothing is permanent** - the lock ends by itself once the window slides
+   past the attempts, and blocked attempts do not extend it.
+4. **The owner is told** - `$onAccountLocked` lets the project say what is
+   happening and how to get in, instead of a sign-in form that just keeps
+   failing.
+
+### Recommended configuration
+
+PCI DSS 4.0 requirement 8.3.4 asks to lock a user ID after no more than 10
+invalid attempts for at least 30 minutes or until the identity is confirmed:
+
+```neon
+setup:
+    - setLoginAttemptProtection(5, '-30 minutes', maxAccountAttempts: 10, maxSprayedAccounts: 20, trustedIpMultiplier: 2)
+    - setTrustedDeviceResolver(...)
+```
+
+- `maxAccountAttempts: 10` over a 30-minute window: no more than 10 guesses
+  against one account fit into any 30 minutes from addresses and devices that
+  have not signed it in, however many of them there are.
+- `trustedIpMultiplier: 2` keeps the budget of a known-good address or device at
+  `5 * 2 = 10` as well - the default multiplier (4) would give it 20. A trusted
+  device gets it on each address it comes from, which is why its identifier has
+  to be a secret.
+- The lock is a sliding window, not a timer started by the tenth attempt: the
+  account opens once the oldest of the counted attempts is 30 minutes old - right
+  after a burst that is the full 30 minutes, after attempts spread over the
+  window sooner, and the next attempt locks it again. "Until the identity is
+  confirmed" is the password reset with `unlockAccount()`.
 
 ### Telling the user
 
@@ -333,7 +473,7 @@ first typo: the user cannot tell that anything changed, let alone when it ends.
 it:
 
 ```php
-$status = $authenticator->getLoginThrottleStatus($email);
+$status = $authenticator->getLoginThrottleStatus($email); // or ($email, $metadata), see Trusted devices
 
 $status->remainingAttempts;  // ?int - attempts left, null when throttling is off
 $status->blocked;            // bool - is sign-in being refused right now?
@@ -370,6 +510,8 @@ the `auth_log` table:
 | `login` | successful login (written in the same transaction as the session row) |
 | `login_failed` | failed login - records the entered identity and the exception class |
 | `login_blocked` | attempt rejected by the login-attempt protection |
+| `account_locked` | a failed login exhausted the account-wide budget of the login-attempt protection (`$onAccountLocked`) |
+| `account_unlocked` | `unlockAccount()` cleared the account's failed attempts |
 | `logout` | session invalidated via `clearIdentity()` / `clearSession()`; ended on wake-up with a reason: `identity is not active`, `absolute expiration`, or `expiration` (sliding expiration passed - recorded once, by the first request that comes with the expired cookie) |
 | `fraud_detected` | session killed because IP and User-Agent both changed |
 | `invalid_token` | cookie token not found (metadata contains its sha256 for correlation with `session.token`) |
@@ -472,6 +614,27 @@ Run it periodically (e.g. via cron) with the retention from the project's loggin
 A project that purges logs some other way (e.g. `fancyadmin:purge-logs`) does not need it.
 
 ## Upgrading
+
+### Trusted devices, account lock notification and unlock
+
+New, all optional - without them the throttling behaves as before:
+
+- `setTrustedDeviceResolver()` - a device that signed in successfully is known-good like an
+  address, see [Trusted devices](#trusted-devices).
+- `$onAccountLocked`, `isAccountLocked()`, `unlockAccount()` - see
+  [Account lock: notification and unlock](#account-lock-notification-and-unlock). New auth log
+  types `account_locked` and `account_unlocked` (`DoctrineAuthenticator::TYPE_ACCOUNT_LOCKED`,
+  `TYPE_ACCOUNT_UNLOCKED`) - a listener on `$onAuthEvent` that handles a fixed list of types
+  should know them.
+- `getLoginThrottleStatus()` takes optional `$metadata`.
+
+Generate a migration, or add (column names depend on the naming strategy):
+
+```sql
+ALTER TABLE login_attempt ADD device VARCHAR(64) DEFAULT NULL, ADD lockKey VARCHAR(64) DEFAULT NULL;
+CREATE INDEX IDX_8C11C1BF85E067792FB68E86CA693C ON login_attempt (username, device, createdAt);
+CREATE UNIQUE INDEX UNIQ_8C11C1B57F10DA4 ON login_attempt (lockKey);
+```
 
 ### Login names and identifiers ignore case on every database
 
