@@ -57,6 +57,13 @@ class LoginAttempt
 	#[Column(length: 64, nullable: true)]
 	protected ?string $device = null;
 
+	/**
+	 * Set on the failed attempt that reported the account as locked, see lockKey(). Unique, so of
+	 * attempts made at the same time only one reports the lock. It goes away with the attempt.
+	 */
+	#[Column(length: 64, unique: true, nullable: true)]
+	protected ?string $lockKey = null;
+
 	#[Column]
 	protected DateTimeImmutable $createdAt;
 
@@ -105,6 +112,16 @@ class LoginAttempt
 	public static function hashDevice(#[\SensitiveParameter] string $deviceId): string
 	{
 		return hash('sha256', $deviceId);
+	}
+
+	/**
+	 * Hashed to have the same key on every database, whatever its collation does with the username.
+	 *
+	 * @internal
+	 */
+	public static function lockKey(string $username): string
+	{
+		return hash('sha256', self::normalizeUsername($username));
 	}
 
 	public function getId(): ?int

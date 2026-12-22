@@ -252,3 +252,63 @@ test('unlockAccount smaže neúspěšné pokusy, známé adresy zůstanou', func
 	Assert::same(2, $locks);
 	Assert::true($authenticator->isAccountLocked(ACCOUNT));
 });
+
+
+test('zamčení se ohlásí, i když souběžné pokusy limit přeskočí', function () {
+	// Souběžné pokusy projdou brzdou všechny a zapíšou se najednou: počet skočí z devíti rovnou přes
+	// deset a přesnou desítku žádný z nich neuvidí.
+	[$authenticator, $em] = authenticator();
+	$locks = 0;
+	$authenticator->onAccountLocked[] = function () use (&$locks): void {
+		$locks++;
+	};
+	for ($i = 0; $i < MAX_ACCOUNT_ATTEMPTS - 1; $i++) {
+		expectRejectedNotThrottled($authenticator, '198.51.100.' . $i, 'limit ještě vyčerpaný není');
+	}
+
+	$authenticator->onVerify = function () use ($em): void {
+		foreach (['203.0.113.1', '203.0.113.2'] as $ip) {
+			$em->persist(new LoginAttempt($ip, ACCOUNT, new AuthenticationException()));
+		}
+		$em->flush();
+	};
+	expectRejectedNotThrottled($authenticator, '203.0.113.3', 'brzdou prošel dřív, než limit došel');
+
+	Assert::same(1, $locks);
+});
+
+
+test('pokus, který doběhne až po ohlášení, zamčení neohlásí podruhé', function () {
+	[$authenticator, $em] = authenticator();
+	$other = new TestAuthenticator($em);
+	$other->setLoginAttemptProtection(MAX_PAIR_ATTEMPTS, '-30 minutes', maxAccountAttempts: MAX_ACCOUNT_ATTEMPTS);
+	$locks = 0;
+	$authenticator->onAccountLocked[] = $other->onAccountLocked[] = function () use (&$locks): void {
+		$locks++;
+	};
+	for ($i = 0; $i < MAX_ACCOUNT_ATTEMPTS - 1; $i++) {
+		expectRejectedNotThrottled($authenticator, '198.51.100.' . $i, 'limit ještě vyčerpaný není');
+	}
+
+	$authenticator->onVerify = fn() => expectRejectedNotThrottled($other, '203.0.113.1', 'desátý pokus');
+	expectRejectedNotThrottled($authenticator, '203.0.113.2', 'brzdou prošel dřív, než limit došel');
+
+	Assert::same(1, $locks);
+});
+
+
+test('po uplynutí okna se další zamčení ohlásí znovu', function () {
+	[$authenticator, $em] = authenticator();
+	$locks = 0;
+	$authenticator->onAccountLocked[] = function () use (&$locks): void {
+		$locks++;
+	};
+	lockAccount($authenticator);
+	Assert::same(1, $locks);
+
+	$em->createQuery('UPDATE ' . LoginAttempt::class . ' la SET la.createdAt = :old')
+		->setParameter('old', new DateTimeImmutable('-31 minutes'))
+		->execute();
+	lockAccount($authenticator, ipPrefix: '198.51.101.');
+	Assert::same(2, $locks);
+});

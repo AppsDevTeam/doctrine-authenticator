@@ -105,8 +105,9 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 
 	/**
 	 * A counted failed sign-in has just made the account-wide counter (all IPs,
-	 * $maxAccountAttempts) reach its limit - once per lock, not for every attempt refused
-	 * after it. Meant for telling the account owner (someone is guessing their password,
+	 * $maxAccountAttempts) reach its limit - once, not for every attempt refused after it,
+	 * and not again within the same window unless the account was opened in the meantime by
+	 * a successful sign-in or unlockAccount(). Meant for telling the account owner (someone is guessing their password,
 	 * how to get back in). Not fired by the (IP, account) counter, which only stops the
 	 * guessing address, nor by the spray counter.
 	 *
@@ -1123,12 +1124,12 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 		// LoginAttempt zustava vazany na throttling; auditni zaznam vznika vzdy
 		$connection = $this->internalEm->getConnection();
 		$connection->beginTransaction();
-		$counted = false;
+		$countedAttempt = null;
 		if ($this->maxLoginAttempts > 0 && $ipAddress) {
 			$loginAttempt = new LoginAttempt($ipAddress, $username, $exception);
 			$this->internalEm->persist($loginAttempt);
 			$this->internalEm->flush();
-			$counted = !$exception instanceof TooManyLoginAttemptsException;
+			$countedAttempt = $exception instanceof TooManyLoginAttemptsException ? null : $loginAttempt;
 		}
 		$this->dispatchAuthEvent(
 			$exception instanceof TooManyLoginAttemptsException ? self::TYPE_LOGIN_BLOCKED : self::TYPE_LOGIN_FAILED,
@@ -1136,36 +1137,71 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 			context: $context,
 			reason: get_class($exception),
 		);
-		$lockStatus = $counted ? $this->detectAccountLock($username) : null;
-		if ($lockStatus) {
+		$connection->commit();
+
+		if ($countedAttempt) {
+			$this->reportAccountLock($countedAttempt, $username, $context);
+		}
+	}
+
+	/**
+	 * Reports the lock when the account-wide counter is over its limit and nobody has reported it yet.
+	 *
+	 * Runs after the attempt is committed: attempts recorded at the same time do not see each other
+	 * inside their transactions, so each of them would find the counter below the limit and the lock
+	 * would go unreported. After the commit the last of them always sees them all, and the unique
+	 * lockKey lets exactly one through. Not a named lock (GET_LOCK) - Percona XtraDB Cluster refuses it.
+	 */
+	private function reportAccountLock(LoginAttempt $attempt, string $username, ?string $context): void
+	{
+		if ($this->maxAccountLoginAttempts <= 0 || !$this->onAccountLocked && !$this->onAuthEvent && !$this->authLog) {
+			return;
+		}
+
+		$status = $this->evaluateLoginThrottle($username, null, null);
+		if (!$status->isBlocked()) {
+			return;
+		}
+
+		$lockKey = LoginAttempt::lockKey($username);
+
+		// On its own, not in the transaction below: matching no row it would leave a gap lock on
+		// the key in MySQL, and two attempts holding it would deadlock on claiming the key.
+		$this->internalEm->createQueryBuilder()
+			->update(LoginAttempt::class, 'la')
+			->set('la.lockKey', 'NULL')
+			->where('la.lockKey = :lockKey')
+			->andWhere('la.createdAt <= :expiredBefore')
+			->setParameter('lockKey', $lockKey)
+			->setParameter('expiredBefore', new DateTimeImmutable($this->loginAttemptTimeout))
+			->getQuery()
+			->execute();
+
+		$connection = $this->internalEm->getConnection();
+		$connection->beginTransaction();
+		try {
+			$claimed = $this->internalEm->createQueryBuilder()
+				->update(LoginAttempt::class, 'la')
+				->set('la.lockKey', ':lockKey')
+				->where('la.id = :id')
+				->setParameter('lockKey', $lockKey)
+				->setParameter('id', $attempt->getId())
+				->getQuery()
+				->execute();
+		} catch (UniqueConstraintViolationException) {
+			$connection->rollBack();
+			return;
+		}
+		// No row: a successful sign-in or unlockAccount() has opened the account meanwhile
+		if ($claimed) {
 			$this->dispatchAuthEvent(self::TYPE_ACCOUNT_LOCKED, identity: $username, context: $context);
 		}
 		$connection->commit();
 
 		// After the commit - a listener sending an e-mail must not hold the transaction open
-		if ($lockStatus) {
-			Arrays::invoke($this->onAccountLocked, $username, $lockStatus, $context);
+		if ($claimed) {
+			Arrays::invoke($this->onAccountLocked, $username, $status, $context);
 		}
-	}
-
-	/**
-	 * The account-wide status when the attempt just recorded is the one that made the counter
-	 * reach its limit, otherwise null. Equality rather than "over the limit": the attempts after
-	 * it are refused and not counted - or, from a known-good address or device that may go on,
-	 * counted past the limit - and none of them is a new lock.
-	 */
-	private function detectAccountLock(string $username): ?LoginThrottleStatus
-	{
-		if ($this->maxAccountLoginAttempts <= 0 || !$this->onAccountLocked && !$this->onAuthEvent && !$this->authLog) {
-			return null;
-		}
-
-		$since = new DateTimeImmutable($this->loginAttemptTimeout);
-		if ($this->countFailedAttempts($since, LoginAttempt::normalizeUsername($username)) !== $this->maxAccountLoginAttempts) {
-			return null;
-		}
-
-		return $this->evaluateLoginThrottle($username, null, null);
 	}
 
 	/**

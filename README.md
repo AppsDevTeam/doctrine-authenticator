@@ -275,7 +275,9 @@ setup:
 Upgrading an existing installation needs a migration - `login_attempt` gained
 a `successful` column (default `0`, every existing row is a failure) and two
 indexes on `username`, later a nullable `device` column and an index
-(`username`, `device`, `createdAt`) for [trusted devices](#trusted-devices).
+(`username`, `device`, `createdAt`) for [trusted devices](#trusted-devices), and
+a nullable unique `lockKey` column for the
+[lock notification](#account-lock-notification-and-unlock).
 
 Failed sign-ins are counted in `login_attempt` over a sliding window. Three
 independent counters, because no single key covers both threat models:
@@ -386,15 +388,21 @@ $authenticator->isAccountLocked($email);  // bool - for an admin list of account
 $authenticator->unlockAccount($email);    // "Unlock" button, and after a password reset
 ```
 
-- `$onAccountLocked` fires once per lock: on the counted failed attempt that
-  makes the account-wide counter reach `$maxAccountAttempts`, after the
-  transaction recording it commits. Attempts refused afterwards are not counted
-  and do not fire it again; once the lock ends (the window slides, a sign-in or
-  `unlockAccount()`) the next lock fires again. It never fires for the
+- `$onAccountLocked` fires on the counted failed attempt that exhausts
+  `$maxAccountAttempts`, after the transaction recording it commits - exactly
+  once, also when several attempts reach the limit at the same moment. Attempts
+  refused afterwards are not counted and do not fire it again. After
+  a successful sign-in or `unlockAccount()` the next lock fires again; without
+  them at most once per window, so an attacker who keeps the account at its
+  limit does not flood the owner with e-mails. It never fires for the
   (IP, account) counter - that only stops the guessing address, the owner
   elsewhere is not affected - nor for the spray counter. `$status` is the
   account-wide counter alone: `blockedUntil` is when the account opens again by
   itself. The auth log records it as `account_locked`.
+- `$username` is whatever was typed into the form: the account may not exist, so
+  look it up before sending anything, and for a sign-in by a one-time token it is
+  `token:<hash>`. An exception thrown by a listener replaces the one about the
+  wrong password - send e-mails through a queue.
 - `isAccountLocked()` reads the account-wide counter alone, independent of the
   address and device of whoever asks - an administrator signed in from the
   owner's office must not see a locked account as open.
@@ -618,8 +626,9 @@ New, all optional - without them the throttling behaves as before:
 Generate a migration, or add (column names depend on the naming strategy):
 
 ```sql
-ALTER TABLE login_attempt ADD device VARCHAR(64) DEFAULT NULL;
+ALTER TABLE login_attempt ADD device VARCHAR(64) DEFAULT NULL, ADD lockKey VARCHAR(64) DEFAULT NULL;
 CREATE INDEX IDX_8C11C1BF85E067792FB68E86CA693C ON login_attempt (username, device, createdAt);
+CREATE UNIQUE INDEX UNIQ_8C11C1B57F10DA4 ON login_attempt (lockKey);
 ```
 
 ### Login names and identifiers ignore case on every database

@@ -36,6 +36,9 @@ final class TestAuthenticator extends DoctrineAuthenticator
 	/** Heslo, ktere jako jedine projde; cokoliv jineho je neuspesny pokus. */
 	public const string PASSWORD = 'correct-horse';
 
+	/** Zavola se pri overovani hesla: pokus uz prosel brzdou, ale zapsany jeste neni. */
+	public ?\Closure $onVerify = null;
+
 	private ReflectionProperty $httpRequestProperty;
 
 	public function __construct(EntityManagerInterface $em)
@@ -67,6 +70,11 @@ final class TestAuthenticator extends DoctrineAuthenticator
 
 	protected function verifyCredentials(string $user, ?string $password = null, ?string $context = null, array $metadata = []): DoctrineAuthenticatorIdentity
 	{
+		if ($onVerify = $this->onVerify) {
+			$this->onVerify = null;
+			$onVerify();
+		}
+
 		if ($password !== self::PASSWORD) {
 			throw new AuthenticationException('Wrong password for ' . $user);
 		}
