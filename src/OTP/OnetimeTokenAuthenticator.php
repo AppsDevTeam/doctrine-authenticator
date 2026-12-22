@@ -24,6 +24,9 @@ use Nette\Utils\Validators;
  */
 class OnetimeTokenAuthenticator extends DoctrineAuthenticator
 {
+	/** Hash of a discarded random password with the cost password_hash() uses by default (PHP >= 8.4) */
+	private const string DUMMY_PASSWORD_HASH = '$2y$12$3OJ.I10gTHNHV3nCKdRV..5zsRz7aeGtf4A1MZ58VMPswFaPjcVcG';
+
 	public function __construct(
 		?string $expiration,
 		UserStorage $cookieStorage,
@@ -72,7 +75,15 @@ class OnetimeTokenAuthenticator extends DoctrineAuthenticator
 			}
 		} else {
 			/** @var Identity $identity */
-			if (!$identity = $this->findIdentity($user, $context, $metadata)) {
+			$identity = $this->findIdentity($user, $context, $metadata);
+
+			// Without a hash the verification ends at once - the response time would tell which accounts exist
+			// (CWE-208). The result is thrown away.
+			if (!$identity?->getPassword()) {
+				$this->verifyPassword($password, self::DUMMY_PASSWORD_HASH);
+			}
+
+			if (!$identity) {
 				throw new AuthenticationException('Identity ' . $user . ' not found.');
 			}
 

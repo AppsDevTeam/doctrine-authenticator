@@ -106,3 +106,21 @@ test('token z odkazu prihlasi svou identitu', function () use ($authenticator, $
 
 	Assert::same($attacker->getId(), $authenticator->authenticate($token)->getId());
 });
+
+test('neexistujici ucet a ucet bez hesla overuji heslo stejne dlouho jako existujici', function () use ($authenticator, $em) {
+	// Bez overeni hashe by odpoved prisla o stovky ms driv a prozradila, ktere ucty existuji.
+	// Meri se cena hashe, ne cas - ten by na zatizenem stroji kolisal.
+	$em->persist(new TestOtpUser('no-password@example.com'));
+	$em->flush();
+	$defaultCost = password_get_info(password_hash('x', PASSWORD_DEFAULT));
+
+	foreach (['nobody@example.com', 'no-password@example.com', 'victim@example.com'] as $email) {
+		$authenticator->verifiedHashes = [];
+
+		Assert::exception(
+			fn() => $authenticator->authenticate($email, 'wrong-password'),
+			AuthenticationException::class,
+		);
+		Assert::same([$defaultCost], array_map(password_get_info(...), array_values(array_filter($authenticator->verifiedHashes))), $email);
+	}
+});

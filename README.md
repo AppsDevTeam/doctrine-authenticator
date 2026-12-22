@@ -204,6 +204,11 @@ class Authenticator extends DoctrineAuthenticator
 }
 ```
 
+The example ends at once for an unknown name, so the response time tells which accounts exist.
+`OnetimeTokenAuthenticator` verifies the password against a dummy hash in that case; an authenticator with its
+own `verifyCredentials()` has to do the same. The dummy hash has the default cost of PHP 8.4 (bcrypt, 12) -
+accounts with a hash of a lower cost still answer sooner until it is rehashed (`Passwords::needsRehash()`).
+
 For static analysis, name the identity class (and with `OnetimeTokenAuthenticator` also the identity query)
 so that hooks like `initIdentity()`, `initQueryObject()` and `validateIdentity()` receive the project's types:
 
