@@ -360,7 +360,12 @@ Treat a device identifier that may have leaked like a leaked token: issue a new
 one.
 
 Only `hash('sha256', $deviceId)` is stored (`login_attempt.device`), never the
-identifier itself. A plain hash is enough only because the identifier is long
+identifier itself: `authenticate()` drops it from the `$metadata` before they are
+saved with the session and written to the auth log. It is found by its value, so
+pass it in `$metadata` exactly as the resolver returns it - a resolver that
+derives the identifier (decodes, joins, trims) leaves the original value in the
+stored metadata. For the same reason `clearIdentity($objectId, $metadata)` cannot
+look a session up by it. A plain hash is enough only because the identifier is long
 and random; a guessable one would be reversed from a leaked database by trying
 them all.
 

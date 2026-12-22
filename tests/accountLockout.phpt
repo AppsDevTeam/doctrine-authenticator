@@ -154,6 +154,38 @@ test('ukládá se jen hash zařízení, jeden řádek na adresu, účet a zaří
 });
 
 
+test('identifikátor zařízení se neuloží ani s metadaty session a auth logu', function () {
+	[$authenticator, $em] = authenticator();
+	$authenticator->setAuthLog(true);
+	$eventMetadata = null;
+	$authenticator->onAuthEvent[] = function (string $type, ...$args) use (&$eventMetadata): void {
+		$eventMetadata = $args[6];
+	};
+
+	$metadata = ['device' => DEVICE, 'app' => ['version' => '1.2', 'device' => DEVICE]];
+	$authenticator->sleepIdentity($authenticator->attempt(KNOWN_IP, ACCOUNT, TestAuthenticator::PASSWORD, $metadata));
+
+	$expected = ['app' => ['version' => '1.2']];
+	$connection = $em->getConnection();
+	Assert::same($expected, json_decode($connection->fetchOne('SELECT metadata FROM session'), true));
+	Assert::same($expected, json_decode($connection->fetchOne("SELECT metadata FROM auth_log WHERE type = 'login'"), true));
+	Assert::same($expected, $eventMetadata);
+
+	// Zařízení je přesto známé
+	lockAccount($authenticator);
+	Assert::false($authenticator->status('203.0.113.70', ACCOUNT, $metadata)->isBlocked());
+});
+
+
+test('bez známého zařízení se metadata ukládají beze změny', function () {
+	[$authenticator, $em] = authenticator(devices: false);
+	$metadata = ['device' => DEVICE, 'app' => '1.2'];
+	$authenticator->sleepIdentity($authenticator->attempt(KNOWN_IP, ACCOUNT, TestAuthenticator::PASSWORD, $metadata));
+
+	Assert::same($metadata, json_decode($em->getConnection()->fetchOne('SELECT metadata FROM session'), true));
+});
+
+
 test('onAccountLocked přijde jednou, právě pokusem, kterým účetní limit dojde', function () {
 	[$authenticator, $em] = authenticator();
 	$authenticator->setAuthLog(true);

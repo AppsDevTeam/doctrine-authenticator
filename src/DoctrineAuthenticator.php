@@ -301,7 +301,8 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 	 *
 	 * The identifier must be a long random secret the device keeps (like a remember-me token),
 	 * never a serial number or anything else guessable: claiming a trusted device skips the
-	 * account-wide counter, from any address. Only its SHA-256 is stored.
+	 * account-wide counter, from any address. Only its SHA-256 is stored - authenticate() drops the
+	 * identifier from the metadata kept with the session and in the auth log.
 	 *
 	 * @param (Closure(array $metadata): ?string)|null $resolver null turns trusted devices off (default)
 	 */
@@ -310,7 +311,7 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 		$this->trustedDeviceResolver = $resolver;
 	}
 
-	/** Hash of the trusted device identifier in the metadata, null without one. */
+	/** The trusted device identifier in the metadata - the secret itself, null without one. */
 	private function resolveTrustedDevice(array $metadata): ?string
 	{
 		if ($this->trustedDeviceResolver === null) {
@@ -319,7 +320,21 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 
 		$deviceId = ($this->trustedDeviceResolver)($metadata);
 
-		return $deviceId !== null && $deviceId !== '' ? LoginAttempt::hashDevice($deviceId) : null;
+		return $deviceId !== '' ? $deviceId : null;
+	}
+
+	/** By value, not by key - which key the identifier is under only the project's resolver knows. */
+	private function withoutDeviceId(array $metadata, #[\SensitiveParameter] string $deviceId): array
+	{
+		foreach ($metadata as $key => $value) {
+			if (is_array($value)) {
+				$metadata[$key] = $this->withoutDeviceId($value, $deviceId);
+			} elseif ($value === $deviceId) {
+				unset($metadata[$key]);
+			}
+		}
+
+		return $metadata;
 	}
 
 	/**
@@ -724,7 +739,8 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 		$attemptName = $password === null ? 'token:' . $this->hashOnetimeToken($username) : $username;
 
 		$this->authLogIdentity = $attemptName;
-		$this->authDevice = $this->resolveTrustedDevice($metadata);
+		$deviceId = $this->resolveTrustedDevice($metadata);
+		$this->authDevice = $deviceId !== null ? LoginAttempt::hashDevice($deviceId) : null;
 		try {
 			$this->checkLoginAttempts($attemptName);
 			$user = $this->verifyCredentials($username, $password, $context, $metadata);
@@ -737,7 +753,9 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 			$this->recordSuccessfulLoginAttempt($attemptName);
 		}
 
-		$user->setAuthMetadata($metadata);
+		// The metadata go to the session and the auth log - the identifier read from there would let
+		// anybody claim the trusted device
+		$user->setAuthMetadata($deviceId !== null ? $this->withoutDeviceId($metadata, $deviceId) : $metadata);
 		return $user;
 	}
 
@@ -847,11 +865,13 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 			return new LoginThrottleStatus(null, false, null);
 		}
 
-		return $this->evaluateLoginThrottle(
-			$username,
-			$ipAddress,
-			$metadata ? $this->resolveTrustedDevice($metadata) : $this->authDevice,
-		);
+		$device = $this->authDevice;
+		if ($metadata) {
+			$deviceId = $this->resolveTrustedDevice($metadata);
+			$device = $deviceId !== null ? LoginAttempt::hashDevice($deviceId) : null;
+		}
+
+		return $this->evaluateLoginThrottle($username, $ipAddress, $device);
 	}
 
 	/**
