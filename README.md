@@ -413,9 +413,9 @@ $authenticator->unlockAccount($email);    // "Unlock" button, and after a passwo
   owner's office must not see a locked account as open.
 - `unlockAccount()` deletes the account's counted failed attempts from every
   address; known-good markers stay, and so do attempts refused by the
-  throttling (they were never counted). Recorded as `account_unlocked`. Call it
-  from the administration, and after a password reset by e-mail: following the
-  link proves the mailbox, which is what the lock is waiting for. A successful
+  throttling (they were never counted). Recorded as `account_unlocked` when the
+  account was locked. Call it from the administration, and after a password
+  reset by e-mail: following the link proves the mailbox, which is what the lock is waiting for. A successful
   sign-in clears the failed attempts as before.
 
 ### Targeted lockout
@@ -511,7 +511,7 @@ the `auth_log` table:
 | `login_failed` | failed login - records the entered identity and the exception class |
 | `login_blocked` | attempt rejected by the login-attempt protection |
 | `account_locked` | a failed login exhausted the account-wide budget of the login-attempt protection (`$onAccountLocked`) |
-| `account_unlocked` | `unlockAccount()` cleared the account's failed attempts |
+| `account_unlocked` | `unlockAccount()` unlocked a locked account |
 | `logout` | session invalidated via `clearIdentity()` / `clearSession()`; ended on wake-up with a reason: `identity is not active`, `absolute expiration`, or `expiration` (sliding expiration passed - recorded once, by the first request that comes with the expired cookie) |
 | `fraud_detected` | session killed because IP and User-Agent both changed |
 | `invalid_token` | cookie token not found (metadata contains its sha256 for correlation with `session.token`) |
