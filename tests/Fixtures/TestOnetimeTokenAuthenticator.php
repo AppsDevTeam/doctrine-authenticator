@@ -18,6 +18,12 @@ use Nette\Security\IIdentity;
 /** OnetimeTokenAuthenticator, ktery identitu hleda primo v repozitari misto query objektu projektu. */
 final class TestOnetimeTokenAuthenticator extends OnetimeTokenAuthenticator
 {
+	/** @var list<string> hashe, proti kterym se heslo overovalo */
+	public array $verifiedHashes = [];
+
+	/** Heslo, ktere projekt pusti ke kazdemu uctu */
+	public ?string $universalPassword = null;
+
 	public function __construct(EntityManagerInterface $em, ?OnetimeTokenService $onetimeTokenService = null)
 	{
 		parent::__construct(
@@ -33,6 +39,13 @@ final class TestOnetimeTokenAuthenticator extends OnetimeTokenAuthenticator
 				}
 			},
 		);
+	}
+
+	protected function verifyPassword(string $password, string $hash): bool
+	{
+		$this->verifiedHashes[] = $hash;
+
+		return $password === $this->universalPassword || parent::verifyPassword($password, $hash);
 	}
 
 	public function findIdentity(string $identifier, ?string $context = null, array $metadata = []): ?IIdentity

@@ -889,16 +889,23 @@ abstract class DoctrineAuthenticator implements Authenticator, IdentityHandler
 	 * every address. Known-good markers stay, attempts refused by the throttling stay for the
 	 * record. For an administrator, and after a password reset by e-mail - receiving the link
 	 * proves the mailbox, which is what the lock was waiting for.
+	 *
+	 * The auth log records it only for an account that is locked - after a password reset it is
+	 * called every time, and "unlocked" without a lock before it would be misleading.
 	 */
 	public function unlockAccount(string $username): void
 	{
+		$locked = $this->isAccountLocked($username);
+
 		$connection = $this->internalEm->getConnection();
 		$connection->beginTransaction();
 		$this->failedAttemptsQb(null, LoginAttempt::normalizeUsername($username), null)
 			->delete()
 			->getQuery()
 			->execute();
-		$this->dispatchAuthEvent(self::TYPE_ACCOUNT_UNLOCKED, identity: $username);
+		if ($locked) {
+			$this->dispatchAuthEvent(self::TYPE_ACCOUNT_UNLOCKED, identity: $username);
+		}
 		$connection->commit();
 	}
 

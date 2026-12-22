@@ -286,6 +286,22 @@ test('unlockAccount smaže neúspěšné pokusy, známé adresy zůstanou', func
 });
 
 
+test('unlockAccount nezamčeného účtu smaže pokusy, ale odemčení nehlásí', function () {
+	// Po změně hesla se volá vždy - odemčení účtu, který zamčený nebyl, by v auth logu mátlo
+	[$authenticator, $em] = authenticator();
+	$authenticator->setAuthLog(true);
+	for ($i = 0; $i < MAX_PAIR_ATTEMPTS; $i++) {
+		expectRejectedNotThrottled($authenticator, '198.51.100.1', 'parový limit je ' . MAX_PAIR_ATTEMPTS);
+	}
+	Assert::true($authenticator->status('198.51.100.1', ACCOUNT)->isBlocked());
+
+	$authenticator->unlockAccount(ACCOUNT);
+
+	Assert::false($authenticator->status('198.51.100.1', ACCOUNT)->isBlocked());
+	Assert::same(0, authLogTypes($em, 'account_unlocked'));
+});
+
+
 test('zamčení se ohlásí, i když souběžné pokusy limit přeskočí', function () {
 	// Souběžné pokusy projdou brzdou všechny a zapíšou se najednou: počet skočí z devíti rovnou přes
 	// deset a přesnou desítku žádný z nich neuvidí.
