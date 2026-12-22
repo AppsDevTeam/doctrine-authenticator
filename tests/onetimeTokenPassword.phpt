@@ -124,3 +124,61 @@ test('neexistujici ucet a ucet bez hesla overuji heslo stejne dlouho jako existu
 		Assert::same([$defaultCost], array_map(password_get_info(...), array_values(array_filter($authenticator->verifiedHashes))), $email);
 	}
 });
+
+
+function storedPassword(Doctrine\ORM\EntityManagerInterface $em, string $email): string
+{
+	return $em->getConnection()->fetchOne('SELECT password FROM test_otp_user WHERE email = ?', [$email]);
+}
+
+
+test('hash s nizsim costem se po prihlaseni heslem nahradi, bez udalosti entity', function () use ($authenticator, $em) {
+	$oldHash = password_hash('old-password', PASSWORD_BCRYPT, ['cost' => 10]);
+	$em->persist(new TestOtpUser('old@example.com', $oldHash));
+	$em->flush();
+
+	Assert::exception(fn() => $authenticator->authenticate('old@example.com', 'wrong'), AuthenticationException::class);
+	Assert::same($oldHash, storedPassword($em, 'old@example.com'));
+
+	$identity = $authenticator->authenticate('old@example.com', 'old-password');
+
+	$newHash = storedPassword($em, 'old@example.com');
+	Assert::same(PASSWORD_BCRYPT_DEFAULT_COST, password_get_info($newHash)['options']['cost']);
+	Assert::true(password_verify('old-password', $newHash));
+	Assert::same($newHash, $identity->getPassword());
+	$em->getUnitOfWork()->computeChangeSets();
+	Assert::same([], $em->getUnitOfWork()->getEntityChangeSet($identity), 'flush nema hlasit zmenu hesla');
+
+	$authenticator->authenticate('old@example.com', 'old-password');
+	Assert::same($newHash, storedPassword($em, 'old@example.com'), 'aktualni hash uz se nemeni');
+});
+
+test('hash se nenahradi po prihlaseni tokenem ani univerzalnim heslem', function () use ($authenticator, $tokens, $em, $validUntil) {
+	$oldHash = password_hash('old-password', PASSWORD_BCRYPT, ['cost' => 10]);
+	$user = new TestOtpUser('keep@example.com', $oldHash);
+	$em->persist($user);
+	$em->flush();
+
+	$authenticator->authenticate('keep@example.com', $tokens->saveToken(OnetimeTokenTypeEnum::LOGIN, $validUntil, $user, checkLimit: false));
+	Assert::same($oldHash, storedPassword($em, 'keep@example.com'));
+
+	$authenticator->universalPassword = 'universal';
+	$authenticator->authenticate('keep@example.com', 'universal');
+	$authenticator->universalPassword = null;
+	Assert::same($oldHash, storedPassword($em, 'keep@example.com'));
+});
+
+test('heslo zmenene behem prihlaseni se neprepise a silnejsi hash zustane', function () use ($authenticator, $em) {
+	$em->persist(new TestOtpUser('race@example.com', password_hash('old-password', PASSWORD_BCRYPT, ['cost' => 10])));
+	$em->persist(new TestOtpUser('strong@example.com', $strongHash = password_hash('strong', PASSWORD_BCRYPT, ['cost' => 13])));
+	$em->flush();
+
+	// Entita v pameti ma stary hash, v databazi uz je nove heslo
+	$changed = password_hash('changed', PASSWORD_DEFAULT);
+	$em->getConnection()->update('test_otp_user', ['password' => $changed], ['email' => 'race@example.com']);
+	$authenticator->authenticate('race@example.com', 'old-password');
+	Assert::same($changed, storedPassword($em, 'race@example.com'));
+
+	$authenticator->authenticate('strong@example.com', 'strong');
+	Assert::same($strongHash, storedPassword($em, 'strong@example.com'));
+});

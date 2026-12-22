@@ -21,6 +21,9 @@ final class TestOnetimeTokenAuthenticator extends OnetimeTokenAuthenticator
 	/** @var list<string> hashe, proti kterym se heslo overovalo */
 	public array $verifiedHashes = [];
 
+	/** Heslo, ktere projekt pusti ke kazdemu uctu */
+	public ?string $universalPassword = null;
+
 	public function __construct(EntityManagerInterface $em, ?OnetimeTokenService $onetimeTokenService = null)
 	{
 		parent::__construct(
@@ -42,7 +45,7 @@ final class TestOnetimeTokenAuthenticator extends OnetimeTokenAuthenticator
 	{
 		$this->verifiedHashes[] = $hash;
 
-		return parent::verifyPassword($password, $hash);
+		return $password === $this->universalPassword || parent::verifyPassword($password, $hash);
 	}
 
 	public function findIdentity(string $identifier, ?string $context = null, array $metadata = []): ?IIdentity

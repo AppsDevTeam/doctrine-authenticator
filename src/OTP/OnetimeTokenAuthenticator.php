@@ -102,7 +102,59 @@ class OnetimeTokenAuthenticator extends DoctrineAuthenticator
 
 		$this->validateIdentity($identity, $context, $metadata);
 
+		if ($password && !$onetimeToken) {
+			$this->upgradePasswordHash($identity, $password);
+		}
+
 		return $identity;
+	}
+
+	/**
+	 * A bcrypt hash of a lower cost than password_hash() uses now (10 before PHP 8.4) is replaced while the
+	 * password is at hand. Besides being weaker, it verifies faster than DUMMY_PASSWORD_HASH, so the response
+	 * time would still tell that the account exists.
+	 *
+	 * Straight to the column: setPassword() of the project and a flush would report a change of the password
+	 * (change log, notifications) that nobody made.
+	 */
+	private function upgradePasswordHash(Identity $identity, #[\SensitiveParameter] string $password): void
+	{
+		$oldHash = (string) $identity->getPassword();
+		$info = password_get_info($oldHash);
+		if ($info['algo'] !== PASSWORD_BCRYPT || $info['options']['cost'] >= PASSWORD_BCRYPT_DEFAULT_COST) {
+			return;
+		}
+
+		// An overridden verifyPassword() may accept something else than the password of the hash
+		// (a universal password, a peppered one) - that must not become the user's password
+		if (!password_verify($password, $oldHash)) {
+			return;
+		}
+
+		$classMetadata = $this->em->getClassMetadata($identity::class);
+		if (!$classMetadata->hasField('password') || $classMetadata->getFieldValue($identity, 'password') !== $oldHash) {
+			return;
+		}
+
+		$newHash = password_hash($password, PASSWORD_BCRYPT);
+		$id = $classMetadata->getSingleIdentifierFieldName();
+
+		// The old hash in the condition - a password changed in the meantime must not be overwritten
+		$updated = $this->em->createQueryBuilder()
+			->update($classMetadata->getName(), 'i')
+			->set('i.password', ':newHash')
+			->where('i.' . $id . ' = :id')
+			->andWhere('i.password = :oldHash')
+			->setParameter('newHash', $newHash)
+			->setParameter('id', $classMetadata->getFieldValue($identity, $id))
+			->setParameter('oldHash', $oldHash)
+			->getQuery()
+			->execute();
+
+		if ($updated) {
+			$classMetadata->setFieldValue($identity, 'password', $newHash);
+			$this->em->getUnitOfWork()->setOriginalEntityProperty(spl_object_id($identity), 'password', $newHash);
+		}
 	}
 
 	/**
